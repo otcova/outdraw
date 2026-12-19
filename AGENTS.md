@@ -51,9 +51,9 @@ Frontend API base is set at build/dev time via `PUBLIC_API_URL`, defaulting to `
 - `src/canvas/simplify.ts` — Ramer-Douglas-Peucker + speed-to-width mapping.
 - `src/canvas/hitTest.ts` — bbox + point-to-segment eraser hit testing.
 - `src/ui/game.ts` — game controller: optimistic outbox, sync/poll, undo/redo, frame stepping (buttons + arrow keys), camera mode, mural/settings hooks. No auto-play loop.
-- `src/ui/icons.ts` — inline SVG icon bodies + `makeIconButton`/`setIcon` helpers.
-- `src/ui/toolbar.ts` — icon-first floating toolbar, default color swatch palette + custom color picker popover, camera-mode toolbar, viewfinder overlay (viewport-rooted so top controls stay above it), warning banner.
-- `src/ui/playback.ts` — bottom frame stepper with arrow-only prev/next + mural button; hidden during Camera Mode.
+- `src/ui/icons.ts` — inline SVG icon bodies + `makeIconButton`/`makeLabeledButton`/`setIcon` helpers.
+- `src/ui/toolbar.ts` — floating drawing toolbar (icon tools, swatch/custom color popover, preset stroke-size popover with visual gauge, labeled Finish drawing / Edit last picture actions), camera-mode toolbar (labeled Back / Take picture), viewfinder overlay, warning banner.
+- `src/ui/playback.ts` — bottom frame stepper with arrow-only prev/next; hidden during Camera Mode.
 - `src/ui/mural.ts` — client-side incremental rasterization; thumbnail transform fits a reference viewport so saved camera compositions are not clipped.
 - `src/ui/folder.ts` — player games list + self new-link button + Root panel.
 - `src/ui/settings.ts` — Settings modal.
@@ -63,10 +63,12 @@ Frontend API base is set at build/dev time via `PUBLIC_API_URL`, defaulting to `
 
 - `.draw-canvas` sits at the base; `.viewfinder` is a child of `.game-view` (`z-index: 25`), below top controls (`40–45`) and below `.overlay-root` (`z-index: 50`).
 - `.overlay-root` holds toolbar (`z-index: 36` inside its stacking context), warning banner, mural overlay, and modals. Because `.overlay-root` is a stacking context at `50`, modal/mural layers cover external top/playback controls.
-- Playback bar hides in Camera Mode via `PlaybackController.setVisible`.
+- Playback bar hides in Camera Mode via `PlaybackController.setVisible`; the mural button lives in the top-right game title pill, not playback.
+- Top-left pill holds the grid home button with the player's username; top-right pill holds the game title + settings/mural buttons. Presence sits beside the top-left pill.
 - Toolbar sits at top-center on wide screens (`top: 12px`) and drops below the top row at `<= 1120px`; on mobile (`<= 760px`) it is a single horizontally scrollable row (`overflow-x: auto`). The viewfinder starts below the toolbar.
-- There is no elapsed-time/status chip; a compact presence chip appears beside the user chip only when another player owns the open frame.
-- The finish flag button is shown only when the current user owns the open latest frame; the history/reopen icon appears when editing the last finished frame is allowed.
+- There is no elapsed-time/status chip; a compact presence chip appears beside the top-left user/home pill only when another player owns the open frame.
+- The labeled Finish drawing button is shown only when the current user owns the open latest frame; Edit last picture appears when editing the last finished frame is allowed. The trailing toolbar separator/group is hidden when neither action is shown.
+- Stroke size uses fixed presets (3, 5, 8, 12, 18, 24) in a gauge popover; the toolbar gauge dot reflects the selected size without changing button width.
 
 ## Visual QA Workflow (optional)
 

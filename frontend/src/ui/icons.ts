@@ -76,3 +76,26 @@ export function makeIconButton(
 export function setIcon(button: HTMLButtonElement, name: IconName, size = 18): void {
   button.innerHTML = iconMarkup(name, size);
 }
+
+export function makeLabeledButton(
+  name: IconName,
+  label: string,
+  title: string,
+  size = 18,
+  className = 'tool-btn labeled',
+): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  const icon = document.createElement('span');
+  icon.className = 'btn-icon';
+  icon.innerHTML = iconMarkup(name, size);
+  const text = document.createElement('span');
+  text.className = 'btn-label';
+  text.textContent = label;
+  button.appendChild(icon);
+  button.appendChild(text);
+  return button;
+}

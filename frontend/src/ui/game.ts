@@ -23,7 +23,7 @@ import { MuralView } from './mural';
 import { PlaybackController } from './playback';
 import { SettingsModal } from './settings';
 import { Toolbar } from './toolbar';
-import { iconMarkup, makeIconButton } from './icons';
+import { iconMarkup, makeIconButton, makeLabeledButton } from './icons';
 import { el } from './utils';
 
 export interface GameViewCallbacks {
@@ -72,6 +72,9 @@ export class GameView {
   private canvas: HTMLCanvasElement;
   private presenceEl: HTMLDivElement;
   private titleEl: HTMLDivElement;
+  private topRightSep: HTMLSpanElement;
+  private settingsBtn: HTMLButtonElement;
+  private muralBtn: HTMLButtonElement;
   private overlayRoot: HTMLDivElement;
   private fatalEl: HTMLDivElement;
 
@@ -132,29 +135,47 @@ export class GameView {
     this.container.appendChild(this.canvas);
 
     const topLeft = el('div', 'game-top-left');
-    const exitBtn = makeIconButton(
+    const exitBtn = makeLabeledButton(
       'grid',
-      'Back to your games',
-      20,
-      'exit-btn icon-only',
+      this.me.username,
+      'Your games and player info',
+      18,
+      'top-pill top-home-btn',
     );
     exitBtn.addEventListener('click', () => {
       this.destroy();
       this.callbacks.onExitToFolder();
     });
     topLeft.appendChild(exitBtn);
-    const titleWrap = el('div', 'game-title-wrap');
-    this.titleEl = el('div', 'game-title', 'Loading…');
-    titleWrap.appendChild(this.titleEl);
-    topLeft.appendChild(titleWrap);
-    this.container.appendChild(topLeft);
-
-    const topRight = el('div', 'game-top-right');
-    const userChip = el('span', 'user-chip', this.me.username);
-    topRight.appendChild(userChip);
     this.presenceEl = el('div', 'presence-chip');
     this.presenceEl.style.display = 'none';
-    topRight.appendChild(this.presenceEl);
+    topLeft.appendChild(this.presenceEl);
+    this.container.appendChild(topLeft);
+
+    const topRight = el('div', 'game-top-right top-pill');
+    this.titleEl = el('div', 'top-title', 'Loading…');
+    topRight.appendChild(this.titleEl);
+    this.topRightSep = el('span', 'top-pill-sep');
+    this.topRightSep.style.display = 'none';
+    topRight.appendChild(this.topRightSep);
+    this.settingsBtn = makeIconButton(
+      'settings',
+      'Game settings',
+      18,
+      'embedded-icon-btn',
+    );
+    this.settingsBtn.style.display = 'none';
+    this.settingsBtn.addEventListener('click', () => this.openSettings());
+    topRight.appendChild(this.settingsBtn);
+    this.muralBtn = makeIconButton(
+      'layout',
+      'Mural view',
+      18,
+      'embedded-icon-btn',
+    );
+    this.muralBtn.style.display = 'none';
+    this.muralBtn.addEventListener('click', () => this.toggleMural());
+    topRight.appendChild(this.muralBtn);
     this.container.appendChild(topRight);
 
     this.overlayRoot = el('div', 'overlay-root');
@@ -192,13 +213,11 @@ export class GameView {
       onReopen: () => {
         void this.performReopen();
       },
-      onSettings: () => this.openSettings(),
     }, this.container);
 
     this.playback = new PlaybackController(playbackRoot, {
       onPrev: () => this.jumpToFrame(this.viewingFrameIndex - 1, true),
       onNext: () => this.jumpToFrame(this.viewingFrameIndex + 1, true),
-      onToggleMural: () => this.toggleMural(),
     });
 
     this.mosaic = new MuralView(this.overlayRoot);
@@ -560,7 +579,6 @@ export class GameView {
         canRedo: false,
         canFinish: false,
         canReopen: false,
-        showSettings: false,
         showFinish: false,
         disabled: true,
         cameraDisabled: true,
@@ -568,10 +586,12 @@ export class GameView {
       this.playback.update({
         currentIndex: 0,
         totalFrames: 0,
-        isMural: false,
         disabled: true,
       });
       this.playback.setVisible(true);
+      this.settingsBtn.style.display = 'none';
+      this.muralBtn.style.display = 'none';
+      this.topRightSep.style.display = 'none';
       this.updatePresence();
       return;
     }
@@ -586,22 +606,27 @@ export class GameView {
       viewingLatest &&
       !!open &&
       open.author_id === this.me.id;
+    const showSettings =
+      !this.cameraMode && (meta.is_host || this.me.is_root);
+    const showMural = !this.cameraMode;
     this.toolbar.setState({
       cameraMode: this.cameraMode,
       canUndo: this.canUndoNow(),
       canRedo: this.canRedoNow(),
       canFinish: this.canFinishNow(),
       canReopen: this.canReopenNow(),
-      showSettings: meta.is_host || this.me.is_root,
       showFinish,
       disabled: !canDraw,
       cameraDisabled: this.pendingWrites > 0 || this.blockingOp,
     });
+    this.settingsBtn.style.display = showSettings ? '' : 'none';
+    this.muralBtn.style.display = showMural ? '' : 'none';
+    this.muralBtn.disabled = this.blockingOp || this.animation !== null;
+    this.topRightSep.style.display = showMural ? '' : 'none';
     this.playback.setVisible(!this.cameraMode);
     this.playback.update({
       currentIndex: this.viewingFrameIndex,
       totalFrames: meta.frames.length,
-      isMural: this.mosaic.isOpen(),
       disabled:
         this.cameraMode || this.blockingOp || this.animation !== null,
     });
@@ -619,9 +644,11 @@ export class GameView {
     this.presenceEl.innerHTML = '';
     const icon = el('span', 'presence-icon');
     icon.innerHTML = iconMarkup('pen', 14);
-    const label = el('span', '', `${open.author_username} is drawing`);
+    const name = el('span', 'presence-name', open.author_username);
+    const verb = el('span', 'presence-verb', ' is drawing');
     this.presenceEl.appendChild(icon);
-    this.presenceEl.appendChild(label);
+    this.presenceEl.appendChild(name);
+    this.presenceEl.appendChild(verb);
     this.presenceEl.title = `${open.author_username} is drawing — drawing is locked`;
     this.presenceEl.style.display = '';
   }

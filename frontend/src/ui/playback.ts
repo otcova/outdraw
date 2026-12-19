@@ -4,14 +4,12 @@ import { el } from './utils';
 export interface PlaybackState {
   currentIndex: number;
   totalFrames: number;
-  isMural: boolean;
   disabled: boolean;
 }
 
 export interface PlaybackCallbacks {
   onPrev(): void;
   onNext(): void;
-  onToggleMural(): void;
 }
 
 export class PlaybackController {
@@ -20,7 +18,6 @@ export class PlaybackController {
   private bar: HTMLDivElement;
   private prevBtn: HTMLButtonElement;
   private nextBtn: HTMLButtonElement;
-  private muralBtn: HTMLButtonElement;
   private label: HTMLSpanElement;
 
   constructor(root: HTMLElement, callbacks: PlaybackCallbacks) {
@@ -49,20 +46,8 @@ export class PlaybackController {
     );
     this.bar.appendChild(this.nextBtn);
 
-    const sep = el('span', 'toolbar-sep');
-    this.bar.appendChild(sep);
-
-    this.muralBtn = makeIconButton(
-      'layout',
-      'Mural view',
-      18,
-      'playback-btn icon-only',
-    );
-    this.bar.appendChild(this.muralBtn);
-
     this.prevBtn.addEventListener('click', () => this.callbacks.onPrev());
     this.nextBtn.addEventListener('click', () => this.callbacks.onNext());
-    this.muralBtn.addEventListener('click', () => this.callbacks.onToggleMural());
   }
 
   update(state: PlaybackState): void {
@@ -75,12 +60,6 @@ export class PlaybackController {
     this.prevBtn.disabled = state.disabled || state.currentIndex <= 0 || total <= 0;
     this.nextBtn.disabled =
       state.disabled || state.currentIndex >= total - 1 || total <= 0;
-    this.muralBtn.disabled = state.disabled;
-    this.muralBtn.title = state.isMural ? 'Close mural' : 'Mural view';
-    this.muralBtn.setAttribute(
-      'aria-label',
-      state.isMural ? 'Close mural' : 'Mural view',
-    );
   }
 
   setVisible(visible: boolean): void {
