@@ -1,0 +1,152 @@
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rusqlite::OptionalExtension;
+use serde_json::json;
+
+use crate::auth::{authenticate, generate_token};
+use crate::error::ApiError;
+use crate::models::{
+    CreatePlayerReq, CreatePlayerResp, MeResp, PlayerGame, PlayerListItem, RotateTokenResp,
+};
+use crate::AppState;
+
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<MeResp>, ApiError> {
+    let conn = state.lock()?;
+    let player = authenticate(&conn, &headers)?;
+
+    let mut stmt = conn.prepare(
+        r#"
+        SELECT g.id, g.title, m.role,
+               (g.host_player_id = ?1) AS is_host,
+               (SELECT COUNT(*) FROM frames f WHERE f.game_id = g.id) AS frame_count,
+               (SELECT p.username FROM frames f
+                  JOIN players p ON p.id = f.author_id
+                 WHERE f.game_id = g.id AND f.is_open = 1
+                 ORDER BY f.frame_index DESC LIMIT 1) AS open_frame_author,
+               MAX(g.created_at, COALESCE((SELECT MAX(f.updated_at) FROM frames f WHERE f.game_id = g.id), 0)) AS updated_at
+          FROM games g
+          JOIN game_memberships m ON m.game_id = g.id
+         WHERE m.player_id = ?1
+         ORDER BY updated_at DESC, g.id DESC
+        "#,
+    )?;
+    let rows = stmt.query_map([player.id], |row| {
+        Ok(PlayerGame {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            role: row.get(2)?,
+            is_host: row.get::<_, i64>(3)? != 0,
+            frame_count: row.get(4)?,
+            open_frame_author: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
+    })?;
+    let mut games = Vec::new();
+    for row in rows {
+        games.push(row?);
+    }
+
+    Ok(Json(MeResp {
+        id: player.id,
+        username: player.username,
+        is_root: player.is_root,
+        games,
+    }))
+}
+
+pub async fn create_player(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreatePlayerReq>,
+) -> Result<Response, ApiError> {
+    let conn = state.lock()?;
+    let actor = authenticate(&conn, &headers)?;
+    if !actor.is_root {
+        return Err(ApiError::forbidden("Root access required"));
+    }
+    let username = req.username.trim().to_string();
+    if username.is_empty() {
+        return Err(ApiError::bad_request("invalid_username", "Username cannot be empty"));
+    }
+    let token = generate_token();
+    conn.execute(
+        "INSERT INTO players (username, secret_token, is_root) VALUES (?1, ?2, ?3)",
+        rusqlite::params![username, token, if req.is_root { 1 } else { 0 }],
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(err, _)
+            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            ApiError::conflict("username_exists", "Username already exists")
+        }
+        other => ApiError::from(other),
+    })?;
+    let id = conn.last_insert_rowid();
+    let resp = CreatePlayerResp {
+        id,
+        username,
+        secret_token: token,
+    };
+    Ok((StatusCode::CREATED, Json(resp)).into_response())
+}
+
+pub async fn list_players(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PlayerListItem>>, ApiError> {
+    let conn = state.lock()?;
+    let actor = authenticate(&conn, &headers)?;
+    if !actor.is_root {
+        return Err(ApiError::forbidden("Root access required"));
+    }
+    let mut stmt = conn.prepare(
+        "SELECT id, username, is_root, secret_token FROM players ORDER BY id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(PlayerListItem {
+            id: row.get(0)?,
+            username: row.get(1)?,
+            is_root: row.get::<_, i64>(2)? != 0,
+            secret_token: row.get(3)?,
+        })
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(Json(out))
+}
+
+pub async fn rotate_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Json<RotateTokenResp>, ApiError> {
+    let conn = state.lock()?;
+    let actor = authenticate(&conn, &headers)?;
+    if !actor.is_root {
+        return Err(ApiError::forbidden("Root access required"));
+    }
+    let exists: Option<i64> = conn
+        .query_row("SELECT id FROM players WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?;
+    if exists.is_none() {
+        return Err(ApiError::not_found("player_not_found", "Player not found"));
+    }
+    let token = generate_token();
+    conn.execute(
+        "UPDATE players SET secret_token = ?1 WHERE id = ?2",
+        rusqlite::params![token, id],
+    )?;
+    Ok(Json(RotateTokenResp {
+        id,
+        secret_token: token,
+    }))
+}
+
+#[allow(dead_code)]
+pub fn _json_error(status: StatusCode, error: &str) -> Response {
+    (status, Json(json!({ "error": error }))).into_response()
+}

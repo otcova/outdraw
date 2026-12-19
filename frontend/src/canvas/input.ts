@@ -1,0 +1,448 @@
+import { computeStrokeBBox } from '../binary';
+import type { Stroke, StrokePoint, ToolState } from '../types';
+import type { CanvasEngine } from './engine';
+import { simplifyRDP, speedToWidthScale, updateSmoothedSpeed } from './simplify';
+
+export interface InputCallbacks {
+  canDraw(): boolean;
+  getTool(): ToolState;
+  onStrokeStart(): void;
+  onStrokeDone(stroke: Stroke): void;
+  onCancelStroke?(): void;
+  onEraseAt(worldX: number, worldY: number, radiusWorld: number): void;
+}
+
+interface PointerRecord {
+  x: number;
+  y: number;
+  pointerType: string;
+  button: number;
+}
+
+type InputMode = 'idle' | 'stroke' | 'erase' | 'pan' | 'pinch';
+
+interface PanState {
+  pointerId: number;
+  startSx: number;
+  startSy: number;
+  camX: number;
+  camY: number;
+  zoom: number;
+}
+
+interface PinchState {
+  ids: [number, number];
+  startDist: number;
+  startZoom: number;
+  worldX: number;
+  worldY: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
+export class InputController {
+  private canvas: HTMLCanvasElement;
+  private engine: CanvasEngine;
+  private callbacks: InputCallbacks;
+  private activePointers = new Map<number, PointerRecord>();
+  private mode: InputMode = 'idle';
+  private spaceHeld = false;
+
+  private activeStroke: Stroke | null = null;
+  private strokePointerId: number | null = null;
+  private strokeLastTime = 0;
+  private strokeLastScreen = { x: 0, y: 0 };
+  private smoothedSpeed: number | null = null;
+
+  private erasePointerId: number | null = null;
+  private eraseLastScreen = { x: 0, y: 0 };
+
+  private panState: PanState | null = null;
+  private pinchState: PinchState | null = null;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    engine: CanvasEngine,
+    callbacks: InputCallbacks,
+  ) {
+    this.canvas = canvas;
+    this.engine = engine;
+    this.callbacks = callbacks;
+
+    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('pointermove', this.onPointerMove);
+    canvas.addEventListener('pointerup', this.onPointerUp);
+    canvas.addEventListener('pointercancel', this.onPointerCancel);
+    canvas.addEventListener('contextmenu', this.onContextMenu);
+    canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
+  }
+
+  destroy(): void {
+    this.cancelActiveStroke();
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerCancel);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
+  }
+
+  isActivelyDrawing(): boolean {
+    return this.mode === 'stroke' || this.mode === 'erase';
+  }
+
+  isPointerDown(): boolean {
+    return this.activePointers.size > 0;
+  }
+
+  cancelActiveStroke(): void {
+    if (this.mode === 'stroke') {
+      this.activeStroke = null;
+      this.strokePointerId = null;
+      this.engine.setPreview(null);
+      this.mode = 'idle';
+      this.callbacks.onCancelStroke?.();
+    }
+  }
+
+  private getPoint(e: PointerEvent): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  private eraserRadiusWorld(): number {
+    const tool = this.callbacks.getTool();
+    return (10 + Math.max(0, tool.size) * 0.6) / this.engine.camera.zoom;
+  }
+
+  private onContextMenu = (e: Event) => {
+    e.preventDefault();
+  };
+
+  private onKeyDown = (e: KeyboardEvent) => {
+    if (e.code === 'Space' && !isEditableTarget(e.target)) {
+      this.spaceHeld = true;
+      if (this.activePointers.size > 0) e.preventDefault();
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent) => {
+    if (e.code === 'Space') {
+      this.spaceHeld = false;
+    }
+  };
+
+  private onWindowBlur = () => {
+    this.spaceHeld = false;
+  };
+
+  private onPointerDown = (e: PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1 && e.button !== 2) {
+      return;
+    }
+    const pt = this.getPoint(e);
+    this.activePointers.set(e.pointerId, {
+      x: pt.x,
+      y: pt.y,
+      pointerType: e.pointerType,
+      button: e.button,
+    });
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+
+    if (this.activePointers.size === 1) {
+      const wantsPan =
+        e.pointerType === 'mouse' &&
+        (this.spaceHeld || e.button === 1 || e.button === 2);
+      if (wantsPan) {
+        this.startPan(e.pointerId, pt.x, pt.y);
+        return;
+      }
+      if (this.callbacks.canDraw()) {
+        this.startPenOrErase(e, pt.x, pt.y);
+      } else {
+        // View-only, camera mode, or locked by another player: drag pans the canvas.
+        this.startPan(e.pointerId, pt.x, pt.y);
+      }
+      return;
+    }
+
+    if (this.activePointers.size === 2) {
+      // Second finger: cancel any accidental stroke and start pinch/pan.
+      if (this.mode === 'stroke') {
+        this.activeStroke = null;
+        this.strokePointerId = null;
+        this.engine.setPreview(null);
+        this.callbacks.onCancelStroke?.();
+      }
+      if (this.mode === 'erase') {
+        this.erasePointerId = null;
+      }
+      this.panState = null;
+      this.startPinch();
+    }
+  };
+
+  private startPan(pointerId: number, sx: number, sy: number): void {
+    this.mode = 'pan';
+    this.panState = {
+      pointerId,
+      startSx: sx,
+      startSy: sy,
+      camX: this.engine.camera.x,
+      camY: this.engine.camera.y,
+      zoom: this.engine.camera.zoom,
+    };
+  }
+
+  private startPinch(): void {
+    const entries = Array.from(this.activePointers.entries());
+    if (entries.length < 2) return;
+    const [idA, a] = entries[0];
+    const [idB, b] = entries[1];
+    const midSx = (a.x + b.x) / 2;
+    const midSy = (a.y + b.y) / 2;
+    const dist = Math.hypot(b.x - a.x, b.y - a.y);
+    const cam = this.engine.camera;
+    const world = this.engine.screenToWorld(midSx, midSy);
+    this.mode = 'pinch';
+    this.pinchState = {
+      ids: [idA, idB],
+      startDist: Math.max(1, dist),
+      startZoom: cam.zoom,
+      worldX: world.x,
+      worldY: world.y,
+    };
+  }
+
+  private startPenOrErase(e: PointerEvent, sx: number, sy: number): void {
+    const tool = this.callbacks.getTool();
+    if (tool.mode === 'eraser') {
+      this.mode = 'erase';
+      this.erasePointerId = e.pointerId;
+      this.eraseLastScreen = { x: sx, y: sy };
+      const world = this.engine.screenToWorld(sx, sy);
+      this.callbacks.onEraseAt(world.x, world.y, this.eraserRadiusWorld());
+      return;
+    }
+
+    this.mode = 'stroke';
+    this.strokePointerId = e.pointerId;
+    this.callbacks.onStrokeStart();
+    const world = this.engine.screenToWorld(sx, sy);
+    const initialWidthScale = tool.penType === 1 ? 180 : 128;
+    const stroke: Stroke = {
+      color: [tool.color[0], tool.color[1], tool.color[2], tool.color[3]],
+      penType: tool.penType,
+      baseWidth: tool.size,
+      points: [{ x: world.x, y: world.y, widthScale: initialWidthScale }],
+      bbox: [0, 0, 0, 0],
+      pending: true,
+    };
+    stroke.bbox = computeStrokeBBox(stroke);
+    this.activeStroke = stroke;
+    this.smoothedSpeed = null;
+    this.strokeLastTime = performance.now();
+    this.strokeLastScreen = { x: sx, y: sy };
+    this.engine.setPreview(stroke);
+  }
+
+  private appendStrokePoint(sx: number, sy: number): void {
+    const stroke = this.activeStroke;
+    if (!stroke) return;
+    const now = performance.now();
+    const dt = Math.max(1, now - this.strokeLastTime);
+    const dist = Math.hypot(
+      sx - this.strokeLastScreen.x,
+      sy - this.strokeLastScreen.y,
+    );
+    if (dist < 0.35) return;
+    const tool = this.callbacks.getTool();
+    let widthScale = 128;
+    if (stroke.penType === 1) {
+      const instantSpeed = dist / dt;
+      this.smoothedSpeed = updateSmoothedSpeed(this.smoothedSpeed, instantSpeed);
+      widthScale = speedToWidthScale(this.smoothedSpeed);
+    } else {
+      void tool;
+    }
+    const world = this.engine.screenToWorld(sx, sy);
+    const point: StrokePoint = { x: world.x, y: world.y, widthScale };
+    stroke.points.push(point);
+    stroke.bbox = computeStrokeBBox(stroke);
+    this.engine.setPreview(stroke);
+    this.strokeLastTime = now;
+    this.strokeLastScreen = { x: sx, y: sy };
+  }
+
+  private tryEraseAt(sx: number, sy: number): void {
+    const world = this.engine.screenToWorld(sx, sy);
+    this.callbacks.onEraseAt(world.x, world.y, this.eraserRadiusWorld());
+  }
+
+  private onPointerMove = (e: PointerEvent) => {
+    const rec = this.activePointers.get(e.pointerId);
+    if (!rec) return;
+    const pt = this.getPoint(e);
+    rec.x = pt.x;
+    rec.y = pt.y;
+
+    if (this.mode === 'pinch' && this.pinchState) {
+      this.updatePinch();
+      return;
+    }
+    if (this.mode === 'pan' && this.panState && this.panState.pointerId === e.pointerId) {
+      const ps = this.panState;
+      const dx = pt.x - ps.startSx;
+      const dy = pt.y - ps.startSy;
+      this.engine.setCamera({
+        x: ps.camX - dx / ps.zoom,
+        y: ps.camY - dy / ps.zoom,
+        zoom: ps.zoom,
+      });
+      return;
+    }
+    if (this.mode === 'stroke' && e.pointerId === this.strokePointerId) {
+      this.appendStrokePoint(pt.x, pt.y);
+      return;
+    }
+    if (this.mode === 'erase' && e.pointerId === this.erasePointerId) {
+      const moved = Math.hypot(
+        pt.x - this.eraseLastScreen.x,
+        pt.y - this.eraseLastScreen.y,
+      );
+      if (moved >= 1.5) {
+        this.eraseLastScreen = { x: pt.x, y: pt.y };
+        this.tryEraseAt(pt.x, pt.y);
+      }
+    }
+  };
+
+  private updatePinch(): void {
+    const ps = this.pinchState;
+    if (!ps) return;
+    const a = this.activePointers.get(ps.ids[0]);
+    const b = this.activePointers.get(ps.ids[1]);
+    if (!a || !b) return;
+    const midSx = (a.x + b.x) / 2;
+    const midSy = (a.y + b.y) / 2;
+    const dist = Math.hypot(b.x - a.x, b.y - a.y);
+    const newZoom = clamp(
+      (ps.startZoom * dist) / ps.startDist,
+      0.05,
+      40,
+    );
+    const width = this.engine.width;
+    const height = this.engine.height;
+    this.engine.setCamera({
+      x: ps.worldX - (midSx - width / 2) / newZoom,
+      y: ps.worldY - (midSy - height / 2) / newZoom,
+      zoom: newZoom,
+    });
+  }
+
+  private finishStroke(commit: boolean): void {
+    const stroke = this.activeStroke;
+    this.activeStroke = null;
+    this.strokePointerId = null;
+    this.engine.setPreview(null);
+    if (!stroke || !commit) {
+      this.callbacks.onCancelStroke?.();
+      return;
+    }
+    const simplified = simplifyRDP(stroke.points, 1.5 / this.engine.camera.zoom);
+    stroke.points = simplified;
+    stroke.bbox = computeStrokeBBox(stroke);
+    stroke.pending = false;
+    this.callbacks.onStrokeDone(stroke);
+  }
+
+  private handlePointerEnd(e: PointerEvent, isCancel: boolean): void {
+    const pt = this.activePointers.get(e.pointerId);
+    if (!pt) return;
+    if (!isCancel) {
+      const screen = this.getPoint(e);
+      pt.x = screen.x;
+      pt.y = screen.y;
+      if (this.mode === 'stroke' && e.pointerId === this.strokePointerId) {
+        this.appendStrokePoint(screen.x, screen.y);
+      }
+    }
+    this.activePointers.delete(e.pointerId);
+    try {
+      this.canvas.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+
+    if (this.mode === 'stroke' && e.pointerId === this.strokePointerId) {
+      this.finishStroke(!isCancel);
+      this.mode = 'idle';
+      return;
+    }
+    if (this.mode === 'erase' && e.pointerId === this.erasePointerId) {
+      this.erasePointerId = null;
+      this.mode = 'idle';
+      return;
+    }
+    if (this.mode === 'pan' && this.panState && e.pointerId === this.panState.pointerId) {
+      this.panState = null;
+      this.mode = 'idle';
+      return;
+    }
+    if (this.mode === 'pinch') {
+      if (this.activePointers.size < 2) {
+        this.pinchState = null;
+        this.mode = 'idle';
+      } else {
+        this.startPinch();
+      }
+    }
+  }
+
+  private onPointerUp = (e: PointerEvent) => {
+    this.handlePointerEnd(e, false);
+  };
+
+  private onPointerCancel = (e: PointerEvent) => {
+    this.handlePointerEnd(e, true);
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    e.preventDefault();
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    const oldZoom = this.engine.camera.zoom;
+    const newZoom = clamp(oldZoom * Math.exp(-delta * 0.0015), 0.05, 40);
+    const world = this.engine.screenToWorld(sx, sy);
+    this.engine.setCamera({
+      x: world.x - (sx - this.engine.width / 2) / newZoom,
+      y: world.y - (sy - this.engine.height / 2) / newZoom,
+      zoom: newZoom,
+    });
+  };
+}
