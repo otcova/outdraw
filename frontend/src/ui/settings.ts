@@ -1,5 +1,6 @@
 import { ApiClient, ApiError } from '../api';
 import type { GameMeta, Me } from '../types';
+import { makeIconButton } from './icons';
 import { copyText, el, playerUrl } from './utils';
 
 export interface SettingsCallbacks {
@@ -40,10 +41,13 @@ export class SettingsModal {
     this.overlay.style.display = 'none';
     const card = el('div', 'modal-card');
     const head = el('div', 'modal-head');
-    head.appendChild(el('h2', 'modal-title', 'Host Settings'));
-    const closeBtn = el('button', 'icon-btn', '×');
-    closeBtn.type = 'button';
-    closeBtn.title = 'Close';
+    head.appendChild(el('h2', 'modal-title', 'Settings'));
+    const closeBtn = makeIconButton(
+      'close',
+      'Close',
+      18,
+      'icon-btn',
+    );
     closeBtn.addEventListener('click', () => this.close());
     head.appendChild(closeBtn);
     card.appendChild(head);

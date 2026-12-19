@@ -252,7 +252,7 @@ export class InputController {
     this.strokePointerId = e.pointerId;
     this.callbacks.onStrokeStart();
     const world = this.engine.screenToWorld(sx, sy);
-    const initialWidthScale = tool.penType === 1 ? 180 : 128;
+    const initialWidthScale = tool.penType === 1 ? 96 : 128;
     const stroke: Stroke = {
       color: [tool.color[0], tool.color[1], tool.color[2], tool.color[3]],
       penType: tool.penType,

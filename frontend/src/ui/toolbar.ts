@@ -1,4 +1,5 @@
 import type { ToolState } from '../types';
+import { makeIconButton } from './icons';
 import { el, hexToRgba, rgbaToHex } from './utils';
 
 export interface ToolbarState {
@@ -24,6 +25,23 @@ export interface ToolbarCallbacks {
   onSettings(): void;
 }
 
+const PALETTE: Array<{ hex: string; name: string }> = [
+  { hex: '#232328', name: 'Ink' },
+  { hex: '#6b7280', name: 'Gray' },
+  { hex: '#b91c1c', name: 'Red' },
+  { hex: '#c2410c', name: 'Orange' },
+  { hex: '#d97706', name: 'Amber' },
+  { hex: '#ca8a04', name: 'Yellow' },
+  { hex: '#3f8f5a', name: 'Green' },
+  { hex: '#0f766e', name: 'Teal' },
+  { hex: '#2563eb', name: 'Blue' },
+  { hex: '#5b5bd6', name: 'Indigo' },
+  { hex: '#8b5cf6', name: 'Purple' },
+  { hex: '#d94f8a', name: 'Pink' },
+  { hex: '#8b5e3c', name: 'Brown' },
+  { hex: '#e5e1d8', name: 'Sand' },
+];
+
 export class Toolbar {
   private root: HTMLElement;
   private callbacks: ToolbarCallbacks;
@@ -34,11 +52,14 @@ export class Toolbar {
   private cameraGroup: HTMLDivElement;
   private viewfinder: HTMLDivElement;
   private warning: HTMLDivElement;
+  private colorPopover: HTMLDivElement;
 
   private penBtn: HTMLButtonElement;
+  private dynamicPenBtn: HTMLButtonElement;
   private eraserBtn: HTMLButtonElement;
-  private penTypeBtn: HTMLButtonElement;
-  private colorInput: HTMLInputElement;
+  private colorBtn: HTMLButtonElement;
+  private colorDot: HTMLSpanElement;
+  private customColorInput: HTMLInputElement;
   private sizeInput: HTMLInputElement;
   private sizeLabel: HTMLSpanElement;
   private undoBtn: HTMLButtonElement;
@@ -48,6 +69,7 @@ export class Toolbar {
   private settingsBtn: HTMLButtonElement;
   private takePictureBtn: HTMLButtonElement;
   private backBtn: HTMLButtonElement;
+  private swatches: Array<{ hex: string; button: HTMLButtonElement }> = [];
 
   constructor(
     root: HTMLElement,
@@ -65,21 +87,25 @@ export class Toolbar {
     this.drawingGroup = el('div', 'toolbar-group drawing-tools');
     this.toolbar.appendChild(this.drawingGroup);
 
-    this.penBtn = el('button', 'tool-btn', 'Pen');
-    this.penBtn.type = 'button';
-    this.penBtn.title = 'Draw with the pen';
+    this.penBtn = makeIconButton('pen', 'Pen');
     this.drawingGroup.appendChild(this.penBtn);
 
-    this.penTypeBtn = el('button', 'tool-btn', 'Normal Pen');
-    this.penTypeBtn.type = 'button';
-    this.penTypeBtn.title = 'Toggle normal / speed-sensitive pen';
-    this.drawingGroup.appendChild(this.penTypeBtn);
+    this.dynamicPenBtn = makeIconButton(
+      'pen-dynamic',
+      'Dynamic pen (faster movement = thicker stroke)',
+    );
+    this.drawingGroup.appendChild(this.dynamicPenBtn);
 
-    this.colorInput = el('input', 'color-input');
-    this.colorInput.type = 'color';
-    this.colorInput.title = 'Pen color';
-    this.colorInput.value = rgbaToHex(this.tool.color);
-    this.drawingGroup.appendChild(this.colorInput);
+    this.eraserBtn = makeIconButton('eraser', 'Eraser');
+    this.drawingGroup.appendChild(this.eraserBtn);
+
+    this.colorBtn = el('button', 'tool-btn icon-only color-btn');
+    this.colorBtn.type = 'button';
+    this.colorBtn.title = 'Color';
+    this.colorBtn.setAttribute('aria-label', 'Color');
+    this.colorDot = el('span', 'color-dot');
+    this.colorBtn.appendChild(this.colorDot);
+    this.drawingGroup.appendChild(this.colorBtn);
 
     const sizeWrap = el('label', 'size-control');
     sizeWrap.title = 'Pen size';
@@ -94,39 +120,36 @@ export class Toolbar {
     sizeWrap.appendChild(this.sizeLabel);
     this.drawingGroup.appendChild(sizeWrap);
 
-    this.eraserBtn = el('button', 'tool-btn', 'Eraser');
-    this.eraserBtn.type = 'button';
-    this.eraserBtn.title = 'Erase strokes (E)';
-    this.drawingGroup.appendChild(this.eraserBtn);
-
     const sep1 = el('span', 'toolbar-sep');
     this.drawingGroup.appendChild(sep1);
 
-    this.undoBtn = el('button', 'tool-btn', 'Undo');
-    this.undoBtn.type = 'button';
-    this.undoBtn.title = 'Undo (Ctrl+Z)';
+    this.undoBtn = makeIconButton('undo', 'Undo (Ctrl+Z)');
     this.drawingGroup.appendChild(this.undoBtn);
 
-    this.redoBtn = el('button', 'tool-btn', 'Redo');
-    this.redoBtn.type = 'button';
-    this.redoBtn.title = 'Redo (Ctrl+Y / Ctrl+Shift+Z)';
+    this.redoBtn = makeIconButton('redo', 'Redo (Ctrl+Y)');
     this.drawingGroup.appendChild(this.redoBtn);
 
     const sep2 = el('span', 'toolbar-sep');
     this.drawingGroup.appendChild(sep2);
 
-    this.finishBtn = el('button', 'tool-btn primary', 'Finish Drawing');
-    this.finishBtn.type = 'button';
+    this.finishBtn = makeIconButton(
+      'finish',
+      'Finish drawing and frame the shot',
+      18,
+      'tool-btn icon-only primary',
+    );
     this.drawingGroup.appendChild(this.finishBtn);
 
-    this.reopenBtn = el('button', 'tool-btn', 'Reopen Frame');
-    this.reopenBtn.type = 'button';
-    this.reopenBtn.title = 'Reopen the latest finished frame';
+    this.reopenBtn = makeIconButton(
+      'reopen',
+      'Edit the last finished frame',
+      18,
+      'tool-btn icon-only',
+    );
     this.reopenBtn.style.display = 'none';
     this.drawingGroup.appendChild(this.reopenBtn);
 
-    this.settingsBtn = el('button', 'tool-btn', 'Settings');
-    this.settingsBtn.type = 'button';
+    this.settingsBtn = makeIconButton('settings', 'Game settings');
     this.settingsBtn.style.display = 'none';
     this.drawingGroup.appendChild(this.settingsBtn);
 
@@ -135,13 +158,57 @@ export class Toolbar {
     this.cameraGroup.style.display = 'none';
     this.toolbar.appendChild(this.cameraGroup);
 
-    this.backBtn = el('button', 'tool-btn', 'Back to Drawing');
-    this.backBtn.type = 'button';
+    this.backBtn = makeIconButton('arrow-left', 'Back to drawing');
     this.cameraGroup.appendChild(this.backBtn);
 
-    this.takePictureBtn = el('button', 'tool-btn primary', 'Take Picture');
-    this.takePictureBtn.type = 'button';
+    this.takePictureBtn = makeIconButton(
+      'camera',
+      'Take picture',
+      18,
+      'tool-btn icon-only primary',
+    );
     this.cameraGroup.appendChild(this.takePictureBtn);
+
+    // Color palette popover.
+    this.colorPopover = el('div', 'color-popover');
+    this.colorPopover.style.display = 'none';
+    const swatchGrid = el('div', 'color-swatches');
+    for (const entry of PALETTE) {
+      const swatch = el('button', 'color-swatch');
+      swatch.type = 'button';
+      swatch.title = entry.name;
+      swatch.setAttribute('aria-label', entry.name);
+      swatch.style.backgroundColor = entry.hex;
+      swatch.addEventListener('click', () => this.setColor(hexToRgba(entry.hex)));
+      this.swatches.push({ hex: entry.hex, button: swatch });
+      swatchGrid.appendChild(swatch);
+    }
+    this.colorPopover.appendChild(swatchGrid);
+
+    const customRow = el('div', 'color-custom-row');
+    const customBtn = makeIconButton(
+      'droplet',
+      'Choose a custom color',
+      16,
+      'tool-btn icon-only small',
+    );
+    this.customColorInput = el('input', 'custom-color-input');
+    this.customColorInput.type = 'color';
+    this.customColorInput.value = rgbaToHex(this.tool.color);
+    this.customColorInput.addEventListener('input', () => {
+      this.setColor(hexToRgba(this.customColorInput.value));
+    });
+    this.customColorInput.addEventListener('change', () => {
+      this.setColor(hexToRgba(this.customColorInput.value));
+    });
+    customBtn.addEventListener('click', () => this.openCustomColorPicker());
+    const customLabel = el('span', 'muted-text color-custom-label', 'Custom');
+    customLabel.addEventListener('click', () => this.openCustomColorPicker());
+    customRow.appendChild(customBtn);
+    customRow.appendChild(customLabel);
+    customRow.appendChild(this.customColorInput);
+    this.colorPopover.appendChild(customRow);
+    this.root.appendChild(this.colorPopover);
 
     // Viewfinder overlay.
     this.viewfinder = el('div', 'viewfinder');
@@ -152,7 +219,7 @@ export class Toolbar {
         <span class="corner tr"></span>
         <span class="corner bl"></span>
         <span class="corner br"></span>
-        <div class="viewfinder-hint">Frame your shot for the comic history</div>
+        <div class="viewfinder-hint">Frame your shot</div>
       </div>
     `;
     (viewfinderRoot ?? this.root).appendChild(this.viewfinder);
@@ -165,11 +232,35 @@ export class Toolbar {
 
     this.bindEvents();
     this.syncToolUI();
+    window.addEventListener('pointerdown', this.onDocumentPointerDown);
   }
+
+  destroy(): void {
+    window.removeEventListener('pointerdown', this.onDocumentPointerDown);
+  }
+
+  private onDocumentPointerDown = (e: PointerEvent) => {
+    if (this.colorPopover.style.display === 'none') return;
+    const target = e.target as Node | null;
+    if (
+      target &&
+      !this.colorPopover.contains(target) &&
+      !this.colorBtn.contains(target)
+    ) {
+      this.closePalette();
+    }
+  };
 
   private bindEvents(): void {
     this.penBtn.addEventListener('click', () => {
       this.tool.mode = 'pen';
+      this.tool.penType = 0;
+      this.syncToolUI();
+      this.callbacks.onToolChange(this.getTool());
+    });
+    this.dynamicPenBtn.addEventListener('click', () => {
+      this.tool.mode = 'pen';
+      this.tool.penType = 1;
       this.syncToolUI();
       this.callbacks.onToolChange(this.getTool());
     });
@@ -178,15 +269,9 @@ export class Toolbar {
       this.syncToolUI();
       this.callbacks.onToolChange(this.getTool());
     });
-    this.penTypeBtn.addEventListener('click', () => {
-      this.tool.penType = this.tool.penType === 0 ? 1 : 0;
-      if (this.tool.mode !== 'pen') this.tool.mode = 'pen';
-      this.syncToolUI();
-      this.callbacks.onToolChange(this.getTool());
-    });
-    this.colorInput.addEventListener('input', () => {
-      this.tool.color = hexToRgba(this.colorInput.value);
-      this.callbacks.onToolChange(this.getTool());
+    this.colorBtn.addEventListener('click', () => {
+      if (this.colorPopover.style.display === 'none') this.openPalette();
+      else this.closePalette();
     });
     this.sizeInput.addEventListener('input', () => {
       this.tool.size = Number(this.sizeInput.value);
@@ -202,6 +287,37 @@ export class Toolbar {
     this.backBtn.addEventListener('click', () => this.callbacks.onBackToDrawing());
   }
 
+  private openCustomColorPicker(): void {
+    if ('showPicker' in this.customColorInput) {
+      try {
+        this.customColorInput.showPicker();
+        return;
+      } catch {
+        // Fall back to click below when showPicker is unavailable.
+      }
+    }
+    this.customColorInput.click();
+  }
+
+  private openPalette(): void {
+    this.customColorInput.value = rgbaToHex(this.tool.color);
+    this.colorPopover.style.display = '';
+    this.colorBtn.classList.add('active');
+    this.syncSwatchSelection();
+  }
+
+  closePalette(): void {
+    this.colorPopover.style.display = 'none';
+    this.colorBtn.classList.remove('active');
+  }
+
+  private setColor(color: ToolState['color']): void {
+    this.tool.color = color;
+    this.syncToolUI();
+    this.callbacks.onToolChange(this.getTool());
+    this.closePalette();
+  }
+
   getTool(): ToolState {
     return {
       mode: this.tool.mode,
@@ -211,19 +327,28 @@ export class Toolbar {
     };
   }
 
-  setToolMode(mode: 'pen' | 'eraser'): void {
-    this.tool.mode = mode;
-    this.syncToolUI();
+  private syncSwatchSelection(): void {
+    const current = rgbaToHex(this.tool.color).toLowerCase();
+    for (const swatch of this.swatches) {
+      swatch.button.classList.toggle('selected', swatch.hex.toLowerCase() === current);
+    }
   }
 
   private syncToolUI(): void {
-    this.penBtn.classList.toggle('active', this.tool.mode === 'pen');
+    this.penBtn.classList.toggle(
+      'active',
+      this.tool.mode === 'pen' && this.tool.penType === 0,
+    );
+    this.dynamicPenBtn.classList.toggle(
+      'active',
+      this.tool.mode === 'pen' && this.tool.penType === 1,
+    );
     this.eraserBtn.classList.toggle('active', this.tool.mode === 'eraser');
-    this.penTypeBtn.textContent = this.tool.penType === 0 ? 'Normal Pen' : 'Dynamic Pen';
-    this.penTypeBtn.classList.toggle('active', this.tool.penType === 1);
-    this.colorInput.value = rgbaToHex(this.tool.color);
+    this.colorDot.style.backgroundColor = rgbaToHex(this.tool.color);
+    this.colorBtn.title = `Color ${rgbaToHex(this.tool.color)}`;
     this.sizeInput.value = String(this.tool.size);
     this.sizeLabel.textContent = String(this.tool.size);
+    this.syncSwatchSelection();
   }
 
   setState(state: ToolbarState): void {
@@ -231,6 +356,7 @@ export class Toolbar {
     this.cameraGroup.style.display = state.cameraMode ? '' : 'none';
     this.viewfinder.style.display = state.cameraMode ? '' : 'none';
     this.toolbar.classList.toggle('camera-mode', state.cameraMode);
+    if (state.cameraMode || state.disabled) this.closePalette();
 
     this.undoBtn.disabled = !state.canUndo || state.disabled;
     this.redoBtn.disabled = !state.canRedo || state.disabled;
@@ -240,9 +366,9 @@ export class Toolbar {
     this.reopenBtn.disabled = state.disabled;
     this.settingsBtn.style.display = state.showSettings ? '' : 'none';
     this.penBtn.disabled = state.disabled;
+    this.dynamicPenBtn.disabled = state.disabled;
     this.eraserBtn.disabled = state.disabled;
-    this.penTypeBtn.disabled = state.disabled;
-    this.colorInput.disabled = state.disabled;
+    this.colorBtn.disabled = state.disabled;
     this.sizeInput.disabled = state.disabled;
     this.takePictureBtn.disabled = state.cameraDisabled;
     this.backBtn.disabled = state.cameraDisabled;

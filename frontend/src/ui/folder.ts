@@ -1,5 +1,6 @@
 import { ApiClient, ApiError } from '../api';
 import type { GameListItem, Me, PlayerListItem } from '../types';
+import { makeIconButton, setIcon } from './icons';
 import { copyText, el, formatRelativeTime, playerUrl } from './utils';
 
 export interface FolderCallbacks {
@@ -24,6 +25,9 @@ export class FolderView {
   private gamesListEl!: HTMLDivElement;
   private gamesErrorEl!: HTMLDivElement;
   private createInput!: HTMLInputElement;
+  private accountNoticeEl!: HTMLDivElement;
+  private accountNotice: { text: string; tone: 'ok' | 'error' | 'info'; link?: string } | null =
+    null;
 
   private rootPanelEl: HTMLElement | null = null;
   private rootPlayersEl: HTMLDivElement | null = null;
@@ -57,10 +61,23 @@ export class FolderView {
     const userWrap = el('div', 'folder-user');
     userWrap.appendChild(el('span', '', `Playing as ${this.me.username}`));
     if (this.me.is_root) userWrap.appendChild(el('span', 'badge root-badge', 'Root'));
+    const newLinkBtn = makeIconButton(
+      'key',
+      'Generate a new secret link for yourself',
+      16,
+      'icon-btn',
+    );
+    newLinkBtn.addEventListener('click', () => {
+      void this.handleSelfTokenRotate(newLinkBtn);
+    });
+    userWrap.appendChild(newLinkBtn);
     header.appendChild(userWrap);
     page.appendChild(header);
 
     const main = el('main', 'folder-main');
+    this.accountNoticeEl = el('div', 'root-notice');
+    this.accountNoticeEl.style.display = 'none';
+    main.appendChild(this.accountNoticeEl);
 
     // Create game.
     const createSec = el('section', 'folder-section');
@@ -129,9 +146,7 @@ export class FolderView {
       meta.appendChild(
         el('span', '', `${game.frame_count} frame${game.frame_count === 1 ? '' : 's'}`),
       );
-      meta.appendChild(
-        el('span', '', `Updated ${formatRelativeTime(game.updated_at)}`),
-      );
+      meta.appendChild(el('span', '', formatRelativeTime(game.updated_at)));
       card.appendChild(meta);
 
       if (game.open_frame_author) {
@@ -230,14 +245,67 @@ export class FolderView {
       input.type = 'text';
       input.readOnly = true;
       input.value = link;
-      const copyBtn = el('button', 'tool-btn', 'Copy Link');
-      copyBtn.type = 'button';
+      const copyBtn = makeIconButton(
+        'copy',
+        'Copy secret link',
+        16,
+        'tool-btn icon-only small',
+      );
       copyBtn.addEventListener('click', async () => {
         const ok = await copyText(link);
-        copyBtn.textContent = ok ? 'Copied!' : 'Select & Copy';
+        if (ok) {
+          setIcon(copyBtn, 'check', 16);
+          copyBtn.title = 'Copied';
+          window.setTimeout(() => {
+            if (copyBtn.isConnected) {
+              setIcon(copyBtn, 'copy', 16);
+              copyBtn.title = 'Copy secret link';
+            }
+          }, 1500);
+        }
       });
       this.rootNoticeEl.appendChild(input);
       this.rootNoticeEl.appendChild(copyBtn);
+    }
+  }
+
+  private renderAccountNotice(): void {
+    if (!this.accountNoticeEl) return;
+    this.accountNoticeEl.innerHTML = '';
+    if (!this.accountNotice) {
+      this.accountNoticeEl.style.display = 'none';
+      return;
+    }
+    this.accountNoticeEl.style.display = '';
+    this.accountNoticeEl.className = `root-notice notice notice-${this.accountNotice.tone}`;
+    this.accountNoticeEl.appendChild(el('span', '', this.accountNotice.text));
+    if (this.accountNotice.link) {
+      const link = this.accountNotice.link;
+      const input = el('input', 'text-input link-input');
+      input.type = 'text';
+      input.readOnly = true;
+      input.value = link;
+      const copyBtn = makeIconButton(
+        'copy',
+        'Copy secret link',
+        16,
+        'tool-btn icon-only small',
+      );
+      copyBtn.addEventListener('click', async () => {
+        const ok = await copyText(link);
+        if (ok) {
+          setIcon(copyBtn, 'check', 16);
+          copyBtn.title = 'Copied';
+          window.setTimeout(() => {
+            if (copyBtn.isConnected) {
+              setIcon(copyBtn, 'copy', 16);
+              copyBtn.title = 'Copy secret link';
+            }
+          }, 1500);
+        }
+      });
+      this.accountNoticeEl.appendChild(input);
+      this.accountNoticeEl.appendChild(copyBtn);
     }
   }
 
@@ -271,19 +339,33 @@ export class FolderView {
 
       const controls = el('div', 'row');
       const link = playerUrl(player.secret_token);
-      const copyBtn = el('button', 'tool-btn', 'Copy Link');
-      copyBtn.type = 'button';
+      const copyBtn = makeIconButton(
+        'copy',
+        'Copy secret link',
+        16,
+        'tool-btn icon-only small',
+      );
       copyBtn.addEventListener('click', async () => {
         const ok = await copyText(link);
-        copyBtn.textContent = ok ? 'Copied!' : 'Select & Copy';
-        window.setTimeout(() => {
-          if (copyBtn.isConnected) copyBtn.textContent = 'Copy Link';
-        }, 1500);
+        if (ok) {
+          setIcon(copyBtn, 'check', 16);
+          copyBtn.title = 'Copied';
+          window.setTimeout(() => {
+            if (copyBtn.isConnected) {
+              setIcon(copyBtn, 'copy', 16);
+              copyBtn.title = 'Copy secret link';
+            }
+          }, 1500);
+        }
       });
       controls.appendChild(copyBtn);
 
-      const rotateBtn = el('button', 'tool-btn danger', 'Rotate Token');
-      rotateBtn.type = 'button';
+      const rotateBtn = makeIconButton(
+        'key',
+        'Generate a new secret link',
+        16,
+        'tool-btn icon-only small danger',
+      );
       rotateBtn.addEventListener('click', () => {
         void this.handleRotateToken(player, rotateBtn);
       });
@@ -314,12 +396,20 @@ export class FolderView {
       );
       row.appendChild(info);
       const controls = el('div', 'row');
-      const openBtn = el('button', 'tool-btn', 'Open');
-      openBtn.type = 'button';
+      const openBtn = makeIconButton(
+        'open',
+        'Open game',
+        16,
+        'tool-btn icon-only small',
+      );
       openBtn.addEventListener('click', () => this.callbacks.onOpenGame(game.id));
       controls.appendChild(openBtn);
-      const delBtn = el('button', 'tool-btn danger', 'Delete');
-      delBtn.type = 'button';
+      const delBtn = makeIconButton(
+        'trash',
+        'Delete game',
+        16,
+        'tool-btn icon-only small danger',
+      );
       delBtn.addEventListener('click', () => {
         void this.handleRootDeleteGame(game, delBtn);
       });
@@ -355,13 +445,43 @@ export class FolderView {
     }
   }
 
+  private async handleSelfTokenRotate(btn: HTMLButtonElement): Promise<void> {
+    if (
+      !window.confirm(
+        'Generate a new secret link for yourself? Your old link will stop working.',
+      )
+    ) {
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await this.api.rotateToken(this.me.id);
+      this.me = await this.callbacks.onSelfTokenRotated(res.secret_token);
+      const newLink = playerUrl(res.secret_token);
+      this.accountNotice = {
+        text: 'Your new secret link:',
+        tone: 'ok',
+        link: newLink,
+      };
+      this.renderAccountNotice();
+      if (this.me.is_root) {
+        await this.loadRootData();
+      }
+    } catch (err) {
+      this.accountNotice = { text: errMsg(err), tone: 'error' };
+      this.renderAccountNotice();
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   private async handleRotateToken(
     player: PlayerListItem,
     btn: HTMLButtonElement,
   ): Promise<void> {
     if (
       !window.confirm(
-        `Rotate secret token for ${player.username}? Their old link will stop working.`,
+        `Generate a new secret link for ${player.username}? Their old link will stop working.`,
       )
     ) {
       return;

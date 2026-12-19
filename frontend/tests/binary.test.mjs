@@ -8,7 +8,7 @@ import {
   encodeErase,
   encodeStroke,
 } from '../src/binary.ts';
-import { simplifyRDP } from '../src/canvas/simplify.ts';
+import { simplifyRDP, speedToWidthScale } from '../src/canvas/simplify.ts';
 import { findTopHit, hitTestStroke } from '../src/canvas/hitTest.ts';
 
 function makeStroke(points, overrides = {}) {
@@ -131,6 +131,15 @@ test('RDP simplifies collinear points', () => {
   assert.equal(simplified.length, 2);
   assert.equal(simplified[0].x, 0);
   assert.equal(simplified[1].x, 49);
+});
+
+test('faster movement produces a thicker dynamic-pen stroke', () => {
+  const slow = speedToWidthScale(0);
+  const medium = speedToWidthScale(1.25);
+  const fast = speedToWidthScale(2.5);
+  assert.equal(slow, 64);
+  assert.equal(fast, 220);
+  assert.ok(slow < medium && medium < fast);
 });
 
 test('hit testing finds topmost stroke near segment and respects eraser radius', () => {

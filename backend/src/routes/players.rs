@@ -126,8 +126,10 @@ pub async fn rotate_token(
 ) -> Result<Json<RotateTokenResp>, ApiError> {
     let conn = state.lock()?;
     let actor = authenticate(&conn, &headers)?;
-    if !actor.is_root {
-        return Err(ApiError::forbidden("Root access required"));
+    if !actor.is_root && actor.id != id {
+        return Err(ApiError::forbidden(
+            "You can only generate a new link for yourself",
+        ));
     }
     let exists: Option<i64> = conn
         .query_row("SELECT id FROM players WHERE id = ?1", [id], |r| r.get(0))

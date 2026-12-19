@@ -65,8 +65,12 @@ export function updateSmoothedSpeed(prev: number | null, instant: number): numbe
   return 0.7 * prev + 0.3 * instant;
 }
 
-/** Maps smoothed pointer speed (px/ms) to width_scale in [64, 220]. */
+/**
+ * Maps smoothed pointer speed (px/ms) to width_scale in [64, 220].
+ * Faster movement produces a thicker stroke, matching a brush that spreads
+ * as it is dragged quickly.
+ */
 export function speedToWidthScale(smoothedSpeed: number): number {
   const t = Math.max(0, Math.min(1, smoothedSpeed / 2.5));
-  return Math.round(220 - 156 * t);
+  return Math.round(64 + 156 * t);
 }

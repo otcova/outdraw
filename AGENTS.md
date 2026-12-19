@@ -32,13 +32,14 @@ Frontend API base is set at build/dev time via `PUBLIC_API_URL`, defaulting to `
 ## Key Invariants (do not regress)
 
 - Secret access is always a 22-char Base64URL player token; URL format is `/?<token>`. There are no public game URLs.
-- Auth is `Authorization: Bearer <token>`. Frame/action writes use `BEGIN IMMEDIATE` SQLite transactions.
+- Auth is `Authorization: Bearer <token>`. Frame/action writes use `BEGIN IMMEDIATE` SQLite transactions. Players can rotate their own token via `/api/players/{id}/rotate-token`; root can rotate any player's token.
 - Actions are stored as compact binary `BLOB`s. Do not store geometry as JSON or per-point rows.
 - Stroke payload layout: `u8[4] color, u8 penType, u16 baseWidthX10, u16 pointCount, f32 x0, f32 y0, u8 w0, (i16 dx, i16 dy, u8 widthScale) * (N-1)`. Erase payload is `u32 targetSeq`.
 - `/actions` response header: `[revision u32][truncate_to u32]` little-endian, followed by `[seq u32][kind u8][payload_len u32][payload]`.
 - Undo pops server-side; redo is client-side only. Undoing an empty open frame deletes it and releases the lock. Smart erase of the latest action in the open frame behaves like undo.
 - No offline queueing (`localStorage`/`IndexedDB`), no server thumbnails. Save failures/timeouts show the persistent warning banner.
-- Frontend poll interval is 4s while visible; polling pauses during active strokes, pending writes, animations, and playback.
+- Frontend poll interval is 4s while visible; polling pauses during active strokes, pending writes, and animations.
+- Canvas strokes use smooth Catmull-Rom/Bezier curves (not raw polylines). The dynamic pen's `widthScale` rises with speed (slow ~64, fast ~220) and is interpolated along the curve.
 
 ## Frontend Structure
 
@@ -49,21 +50,23 @@ Frontend API base is set at build/dev time via `PUBLIC_API_URL`, defaulting to `
 - `src/canvas/input.ts` — Pointer Events: 1-finger draw/erase, 2-finger pinch/pan, mouse/Space/middle/right pan, wheel zoom.
 - `src/canvas/simplify.ts` — Ramer-Douglas-Peucker + speed-to-width mapping.
 - `src/canvas/hitTest.ts` — bbox + point-to-segment eraser hit testing.
-- `src/ui/game.ts` — game controller: optimistic outbox, sync/poll, undo/redo, playback, camera mode, mural/settings hooks.
-- `src/ui/toolbar.ts` — floating toolbar, camera-mode toolbar, viewfinder overlay (viewport-rooted so top controls stay above it), warning banner.
-- `src/ui/playback.ts` — bottom frame stepper; hidden during Camera Mode.
+- `src/ui/game.ts` — game controller: optimistic outbox, sync/poll, undo/redo, frame stepping (buttons + arrow keys), camera mode, mural/settings hooks. No auto-play loop.
+- `src/ui/icons.ts` — inline SVG icon bodies + `makeIconButton`/`setIcon` helpers.
+- `src/ui/toolbar.ts` — icon-first floating toolbar, default color swatch palette + custom color picker popover, camera-mode toolbar, viewfinder overlay (viewport-rooted so top controls stay above it), warning banner.
+- `src/ui/playback.ts` — bottom frame stepper with arrow-only prev/next + mural button; hidden during Camera Mode.
 - `src/ui/mural.ts` — client-side incremental rasterization; thumbnail transform fits a reference viewport so saved camera compositions are not clipped.
-- `src/ui/folder.ts` — player folder + Root panel.
-- `src/ui/settings.ts` — Host Settings modal.
-- `src/style.css` — all styling; responsive breakpoint at `760px`.
+- `src/ui/folder.ts` — player games list + self new-link button + Root panel.
+- `src/ui/settings.ts` — Settings modal.
+- `src/style.css` — all styling; responsive breakpoints at `1120px` (toolbar drops below top row) and `760px` (mobile single scrollable toolbar row).
 
 ## Visual Layout / Z-Index Notes
 
 - `.draw-canvas` sits at the base; `.viewfinder` is a child of `.game-view` (`z-index: 25`), below top controls (`40–45`) and below `.overlay-root` (`z-index: 50`).
 - `.overlay-root` holds toolbar (`z-index: 36` inside its stacking context), warning banner, mural overlay, and modals. Because `.overlay-root` is a stacking context at `50`, modal/mural layers cover external top/playback controls.
 - Playback bar hides in Camera Mode via `PlaybackController.setVisible`.
-- On mobile (`<= 760px`), toolbar is a single horizontally scrollable row (`overflow-x: auto`) so it does not consume vertical canvas space; status sits below the top row and viewfinder starts below the toolbar.
-- `Finish Drawing` is shown only when the current user owns the open latest frame; `Reopen Frame` appears when allowed.
+- Toolbar sits at top-center on wide screens (`top: 12px`) and drops below the top row at `<= 1120px`; on mobile (`<= 760px`) it is a single horizontally scrollable row (`overflow-x: auto`). The viewfinder starts below the toolbar.
+- There is no elapsed-time/status chip; a compact presence chip appears beside the user chip only when another player owns the open frame.
+- The finish flag button is shown only when the current user owns the open latest frame; the history/reopen icon appears when editing the last finished frame is allowed.
 
 ## Visual QA Workflow (optional)
 

@@ -23,7 +23,8 @@ import { MuralView } from './mural';
 import { PlaybackController } from './playback';
 import { SettingsModal } from './settings';
 import { Toolbar } from './toolbar';
-import { el, formatRelativeTime } from './utils';
+import { iconMarkup, makeIconButton } from './icons';
+import { el } from './utils';
 
 export interface GameViewCallbacks {
   onExitToFolder(): void;
@@ -69,7 +70,7 @@ export class GameView {
 
   private container: HTMLDivElement;
   private canvas: HTMLCanvasElement;
-  private statusEl: HTMLDivElement;
+  private presenceEl: HTMLDivElement;
   private titleEl: HTMLDivElement;
   private overlayRoot: HTMLDivElement;
   private fatalEl: HTMLDivElement;
@@ -95,10 +96,7 @@ export class GameView {
   private renderedCutoff = -1;
   private redoStack: Action[] = [];
   private cameraMode = false;
-  private playing = false;
-  private playTimer: number | null = null;
   private pollTimer: number | null = null;
-  private statusTimer: number | null = null;
   private animation: AnimationState | null = null;
 
   private outbox: OutboxItem[] = [];
@@ -134,9 +132,12 @@ export class GameView {
     this.container.appendChild(this.canvas);
 
     const topLeft = el('div', 'game-top-left');
-    const exitBtn = el('button', 'exit-btn', '← Folder');
-    exitBtn.type = 'button';
-    exitBtn.title = 'Back to your player folder';
+    const exitBtn = makeIconButton(
+      'grid',
+      'Back to your games',
+      20,
+      'exit-btn icon-only',
+    );
     exitBtn.addEventListener('click', () => {
       this.destroy();
       this.callbacks.onExitToFolder();
@@ -151,10 +152,10 @@ export class GameView {
     const topRight = el('div', 'game-top-right');
     const userChip = el('span', 'user-chip', this.me.username);
     topRight.appendChild(userChip);
+    this.presenceEl = el('div', 'presence-chip');
+    this.presenceEl.style.display = 'none';
+    topRight.appendChild(this.presenceEl);
     this.container.appendChild(topRight);
-
-    this.statusEl = el('div', 'status-chip', 'Loading game…');
-    this.container.appendChild(this.statusEl);
 
     this.overlayRoot = el('div', 'overlay-root');
     this.container.appendChild(this.overlayRoot);
@@ -195,15 +196,8 @@ export class GameView {
     }, this.container);
 
     this.playback = new PlaybackController(playbackRoot, {
-      onPrev: () => {
-        this.stopPlaying();
-        this.jumpToFrame(this.viewingFrameIndex - 1, true);
-      },
-      onNext: () => {
-        this.stopPlaying();
-        this.jumpToFrame(this.viewingFrameIndex + 1, true);
-      },
-      onTogglePlay: () => this.togglePlay(),
+      onPrev: () => this.jumpToFrame(this.viewingFrameIndex - 1, true),
+      onNext: () => this.jumpToFrame(this.viewingFrameIndex + 1, true),
       onToggleMural: () => this.toggleMural(),
     });
 
@@ -245,12 +239,11 @@ export class GameView {
     if (this.destroyed) return;
     this.destroyed = true;
     if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
-    if (this.statusTimer !== null) window.clearInterval(this.statusTimer);
-    if (this.playTimer !== null) window.clearTimeout(this.playTimer);
     if (this.animation) cancelAnimationFrame(this.animation.rafId);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('keydown', this.onKeyDown);
     this.input.destroy();
+    this.toolbar.destroy();
     this.engine.destroy();
     this.settings.close();
     this.mosaic.hide();
@@ -318,9 +311,6 @@ export class GameView {
         void this.pollInternal(false);
       }
     }, 4000);
-    this.statusTimer = window.setInterval(() => {
-      if (!this.destroyed) this.updateStatus();
-    }, 1000);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
@@ -355,7 +345,6 @@ export class GameView {
       this.cameraMode ||
       this.mosaic.isOpen() ||
       this.blockingOp ||
-      this.playing ||
       this.animation
     ) {
       return false;
@@ -400,7 +389,6 @@ export class GameView {
       this.cameraMode ||
       this.mosaic.isOpen() ||
       this.blockingOp ||
-      this.playing ||
       this.animation ||
       this.pendingWrites > 0
     ) {
@@ -580,11 +568,11 @@ export class GameView {
       this.playback.update({
         currentIndex: 0,
         totalFrames: 0,
-        playing: false,
         isMural: false,
         disabled: true,
       });
       this.playback.setVisible(true);
+      this.updatePresence();
       return;
     }
     const meta = this.meta;
@@ -613,43 +601,29 @@ export class GameView {
     this.playback.update({
       currentIndex: this.viewingFrameIndex,
       totalFrames: meta.frames.length,
-      playing: this.playing,
       isMural: this.mosaic.isOpen(),
       disabled:
         this.cameraMode || this.blockingOp || this.animation !== null,
     });
-    this.updateStatus();
+    this.updatePresence();
   }
 
-  private updateStatus(): void {
+  private updatePresence(): void {
     if (this.destroyed) return;
-    if (!this.meta) {
-      this.statusEl.textContent = 'Loading game…';
+    const open = this.getOpenFrame();
+    if (!open || open.author_id === this.me.id || this.cameraMode) {
+      this.presenceEl.style.display = 'none';
+      this.presenceEl.textContent = '';
       return;
     }
-    const meta = this.meta;
-    const open = this.getOpenFrame();
-    const frames = meta.frames;
-    const viewingLatest =
-      frames.length === 0 || this.viewingFrameIndex === frames.length - 1;
-    let text: string;
-    if (this.cameraMode) {
-      text = 'Camera Mode — frame your shot, then Take Picture.';
-    } else if (open) {
-      const who =
-        open.author_id === this.me.id ? 'You are' : `${open.author_username} is`;
-      text = `${who} drawing... (last update ${formatRelativeTime(open.updated_at)})`;
-    } else if (!viewingLatest && frames.length > 0) {
-      text = `Viewing frame ${this.viewingFrameIndex + 1} of ${frames.length}`;
-    } else if (meta.role !== 'painter' && !this.me.is_root) {
-      text = 'Spectator — you can watch and browse frames.';
-    } else if (frames.length === 0) {
-      text = 'Start drawing to open the first frame.';
-    } else {
-      text = 'Ready for the next frame — start drawing to open one.';
-    }
-    if (this.playing) text = `Playing — ${text}`;
-    this.statusEl.textContent = text;
+    this.presenceEl.innerHTML = '';
+    const icon = el('span', 'presence-icon');
+    icon.innerHTML = iconMarkup('pen', 14);
+    const label = el('span', '', `${open.author_username} is drawing`);
+    this.presenceEl.appendChild(icon);
+    this.presenceEl.appendChild(label);
+    this.presenceEl.title = `${open.author_username} is drawing — drawing is locked`;
+    this.presenceEl.style.display = '';
   }
 
   private updateWarning(): void {
@@ -667,9 +641,7 @@ export class GameView {
     }
     if (
       !force &&
-      (this.input.isActivelyDrawing() ||
-        this.animation !== null ||
-        this.playing)
+      (this.input.isActivelyDrawing() || this.animation !== null)
     ) {
       return;
     }
@@ -1179,7 +1151,6 @@ export class GameView {
 
   private enterCameraMode(): void {
     if (this.cameraMode || !this.canFinishNow()) return;
-    this.stopPlaying();
     this.cameraMode = true;
     this.updateUI();
   }
@@ -1251,53 +1222,10 @@ export class GameView {
 
   // --------------------------------------------------------------- playback
 
-  private stopPlaying(): void {
-    if (this.playTimer !== null) {
-      window.clearTimeout(this.playTimer);
-      this.playTimer = null;
-    }
-    if (this.playing) {
-      this.playing = false;
-      if (!this.destroyed) this.updateUI();
-    }
-  }
-
-  private togglePlay(): void {
-    if (this.playing) {
-      this.stopPlaying();
-      return;
-    }
-    if (
-      !this.meta ||
-      this.meta.frames.length < 2 ||
-      this.cameraMode ||
-      this.mosaic.isOpen()
-    ) {
-      return;
-    }
-    if (this.animation) {
-      cancelAnimationFrame(this.animation.rafId);
-      this.animation = null;
-    }
-    this.playing = true;
-    const total = this.meta.frames.length;
-    const start =
-      this.viewingFrameIndex >= total - 1 || this.viewingFrameIndex < 0
-        ? 0
-        : this.viewingFrameIndex;
-    this.updateUI();
-    this.jumpToFrame(start, true, true);
-  }
-
-  private jumpToFrame(
-    targetIndex: number,
-    animate = true,
-    keepPlaying = false,
-  ): void {
+  private jumpToFrame(targetIndex: number, animate = true): void {
     const meta = this.meta;
     if (!meta) return;
     if (targetIndex < 0 || targetIndex >= meta.frames.length) return;
-    if (!keepPlaying && this.playing) this.stopPlaying();
     if (this.animation) {
       cancelAnimationFrame(this.animation.rafId);
       this.animation = null;
@@ -1323,15 +1251,11 @@ export class GameView {
       Math.abs(fromCam.x - toCam.x) < 0.001 &&
       Math.abs(fromCam.y - toCam.y) < 0.001 &&
       Math.abs(fromCam.zoom - toCam.zoom) < 0.0001;
-    if (
-      !animate ||
-      (fromCutoff === toCutoff && sameCamera)
-    ) {
+    if (!animate || (fromCutoff === toCutoff && sameCamera)) {
       this.engine.setCamera(toCam);
       this.engine.setStrokes(this.computeVisibleStrokes(toCutoff));
       this.renderedCutoff = toCutoff;
       this.updateUI();
-      if (this.playing) this.scheduleNextPlayFrame();
       return;
     }
 
@@ -1377,26 +1301,9 @@ export class GameView {
         this.engine.setStrokes(this.computeVisibleStrokes(anim.toCutoff));
         this.renderedCutoff = anim.toCutoff;
         this.updateUI();
-        if (this.playing) this.scheduleNextPlayFrame();
       }
     };
     anim.rafId = requestAnimationFrame(tick);
-  }
-
-  private scheduleNextPlayFrame(): void {
-    if (!this.playing || this.destroyed) return;
-    if (this.playTimer !== null) window.clearTimeout(this.playTimer);
-    this.playTimer = window.setTimeout(() => {
-      this.playTimer = null;
-      if (!this.playing || this.destroyed) return;
-      const meta = this.meta;
-      if (!meta || meta.frames.length < 2) {
-        this.stopPlaying();
-        return;
-      }
-      const next = (this.viewingFrameIndex + 1) % meta.frames.length;
-      this.jumpToFrame(next, true, true);
-    }, 450);
   }
 
   private toggleMural(): void {
@@ -1408,7 +1315,6 @@ export class GameView {
       return;
     }
     if (this.animation) return;
-    this.stopPlaying();
     this.mosaic.show(
       this.meta,
       this.actions,
@@ -1436,7 +1342,20 @@ export class GameView {
     if (this.settings.isOpen()) return;
     if (!this.meta) return;
     const mod = e.ctrlKey || e.metaKey;
-    if (!mod) return;
+    if (!mod) {
+      if (
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        !this.cameraMode &&
+        !this.mosaic.isOpen()
+      ) {
+        e.preventDefault();
+        this.jumpToFrame(
+          this.viewingFrameIndex + (e.key === 'ArrowLeft' ? -1 : 1),
+          true,
+        );
+      }
+      return;
+    }
     const key = e.key.toLowerCase();
     if (key === 'z') {
       if (this.mosaic.isOpen()) return;

@@ -191,6 +191,35 @@ async fn auth_and_token_rotation() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = request(&app, Method::GET, "/api/me", Some(&new_token), None).await;
     assert_eq!(status, StatusCode::OK);
+
+    // Players can generate their own new secret link.
+    let (status, own_rotated) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/players/{bob_id}/rotate-token"),
+        Some(&new_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let own_token = own_rotated["secret_token"].as_str().unwrap().to_string();
+    assert_ne!(own_token, new_token);
+    let (status, _) = request(&app, Method::GET, "/api/me", Some(&new_token), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = request(&app, Method::GET, "/api/me", Some(&own_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Players cannot rotate another player's token.
+    let (carol_id, _) = create_player(&app, &root_token, "carol").await;
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        &format!("/api/players/{carol_id}/rotate-token"),
+        Some(&own_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

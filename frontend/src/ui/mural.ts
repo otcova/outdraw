@@ -1,6 +1,7 @@
 import type { Action, GameMeta, Stroke } from '../types';
 import { drawStroke } from '../canvas/engine';
-import { el, formatRelativeTime } from './utils';
+import { makeIconButton } from './icons';
+import { el } from './utils';
 
 export class MuralView {
   private root: HTMLElement;
@@ -17,13 +18,17 @@ export class MuralView {
 
     const header = el('div', 'mural-header');
     const titleWrap = el('div');
-    titleWrap.appendChild(el('h2', 'mural-title', 'Mural / Comic View'));
-    this.subtitle = el('div', 'mural-subtitle', 'Finalized frames');
+    titleWrap.appendChild(el('h2', 'mural-title', 'Mural'));
+    this.subtitle = el('div', 'mural-subtitle', 'Finished frames');
     titleWrap.appendChild(this.subtitle);
     header.appendChild(titleWrap);
 
-    const closeBtn = el('button', 'tool-btn', 'Close Mural');
-    closeBtn.type = 'button';
+    const closeBtn = makeIconButton(
+      'close',
+      'Close mural',
+      18,
+      'tool-btn icon-only',
+    );
     closeBtn.addEventListener('click', () => {
       this.hide();
       this.onCloseCallback?.();
@@ -133,13 +138,7 @@ export class MuralView {
         caption.appendChild(
           el('span', 'mural-frame-num', `Frame ${frame.frame_index + 1}`),
         );
-        caption.appendChild(
-          el(
-            'span',
-            'mural-meta',
-            `${frame.author_username} · ${formatRelativeTime(frame.updated_at)}`,
-          ),
-        );
+        caption.appendChild(el('span', 'mural-meta', frame.author_username));
         card.appendChild(caption);
 
         card.addEventListener('click', () => {
