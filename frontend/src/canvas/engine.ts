@@ -11,6 +11,10 @@ function rgbaString(color: [number, number, number, number]): string {
  */
 const CORNER_COS_THRESHOLD = 0.35;
 
+/** Broad zoom range limited only to keep transforms stable. */
+export const ZOOM_MIN = 0.0001;
+export const ZOOM_MAX = 10000;
+
 function isCornerPoint(pts: StrokePoint[], index: number): boolean {
   if (index <= 0 || index >= pts.length - 1) return false;
   const a = pts[index - 1];
@@ -198,6 +202,7 @@ export class CanvasEngine {
 
   private strokes: Stroke[] = [];
   private preview: Stroke | null = null;
+  private selectionBounds: [number, number, number, number] | null = null;
   private rafId = 0;
   private resizeObserver: ResizeObserver;
 
@@ -258,6 +263,11 @@ export class CanvasEngine {
 
   getPreview(): Stroke | null {
     return this.preview;
+  }
+
+  setSelectionBounds(bounds: [number, number, number, number] | null): void {
+    this.selectionBounds = bounds;
+    this.invalidate();
   }
 
   /** Sample the rendered canvas near a screen point for the eyedropper tool. */
@@ -329,11 +339,12 @@ export class CanvasEngine {
   private drawDotGrid(): void {
     const ctx = this.ctx;
     const zoom = this.camera.zoom;
-    const steps = [5, 10, 25, 50, 100, 200, 500, 1000, 2500, 5000];
-    let step = steps[steps.length - 1];
-    for (const s of steps) {
-      if (s * zoom >= 26) {
-        step = s;
+    const targetStep = 26 / zoom;
+    const pow = Math.pow(10, Math.floor(Math.log10(targetStep)));
+    let step = pow * 10;
+    for (const mult of [1, 2, 5, 10]) {
+      if (pow * mult >= targetStep) {
+        step = pow * mult;
         break;
       }
     }
@@ -355,6 +366,57 @@ export class CanvasEngine {
         ctx.fillRect(sx - dot / 2, sy - dot / 2, dot, dot);
       }
     }
+  }
+
+  private drawSelectionOverlay(): void {
+    const bounds = this.selectionBounds;
+    if (!bounds) return;
+    const ctx = this.ctx;
+    const zoom = this.camera.zoom;
+    const [minX, minY, maxX, maxY] = bounds;
+    const w = Math.max(1 / zoom, maxX - minX);
+    const h = Math.max(1 / zoom, maxY - minY);
+    const inv = 1 / zoom;
+    const stroke = '#2563eb';
+    ctx.save();
+    ctx.lineWidth = 1.5 * inv;
+    ctx.strokeStyle = stroke;
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.08)';
+    ctx.setLineDash([6 * inv, 4 * inv]);
+    ctx.fillRect(minX, minY, w, h);
+    ctx.strokeRect(minX, minY, w, h);
+    ctx.setLineDash([]);
+
+    const hs = 4.5 * inv;
+    const corners: Array<[number, number]> = [
+      [minX, minY],
+      [minX + w, minY],
+      [minX + w, minY + h],
+      [minX, minY + h],
+    ];
+    for (const [cx, cy] of corners) {
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(cx - hs, cy - hs, hs * 2, hs * 2);
+      ctx.strokeRect(cx - hs, cy - hs, hs * 2, hs * 2);
+    }
+
+    // Rotation handle above the top-center of the selection.
+    const rx = minX + w / 2;
+    const ry = minY - 28 * inv;
+    ctx.beginPath();
+    ctx.moveTo(minX + w / 2, minY);
+    ctx.lineTo(rx, ry);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(rx, ry, 5.5 * inv, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+    ctx.stroke();
+    // Small circular arrow hint.
+    ctx.beginPath();
+    ctx.arc(rx, ry, 2.6 * inv, -Math.PI * 0.85, Math.PI * 0.95);
+    ctx.stroke();
+    ctx.restore();
   }
 
   render(): void {
@@ -392,6 +454,7 @@ export class CanvasEngine {
       drawStroke(ctx, this.preview);
       ctx.globalAlpha = 1;
     }
+    this.drawSelectionOverlay();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 }
@@ -417,8 +480,8 @@ export function fitCameraToStrokes(
   const bw = Math.max(10, maxX - minX);
   const bh = Math.max(10, maxY - minY);
   const zoom = Math.max(
-    0.15,
-    Math.min(2.5, Math.min((width * 0.75) / bw, (height * 0.75) / bh)),
+    ZOOM_MIN,
+    Math.min(ZOOM_MAX, Math.min((width * 0.75) / bw, (height * 0.75) / bh)),
   );
   return {
     x: (minX + maxX) / 2,

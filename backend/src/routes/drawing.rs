@@ -18,6 +18,7 @@ struct GameRow {
     host_player_id: i64,
     revision: i64,
     last_undo_rev: i64,
+    show_erased_strokes: bool,
 }
 
 struct OpenFrame {
@@ -27,19 +28,20 @@ struct OpenFrame {
 }
 
 fn load_game(conn: &rusqlite::Connection, game_id: i64) -> Result<GameRow, ApiError> {
-    let row: Option<(i64, i64, i64)> = conn
+    let row: Option<(i64, i64, i64, i64)> = conn
         .query_row(
-            "SELECT host_player_id, revision, last_undo_rev FROM games WHERE id = ?1",
+            "SELECT host_player_id, revision, last_undo_rev, show_erased_strokes FROM games WHERE id = ?1",
             [game_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
-    let (host_player_id, revision, last_undo_rev) =
+    let (host_player_id, revision, last_undo_rev, show_erased_strokes) =
         row.ok_or_else(|| ApiError::not_found("game_not_found", "Game not found"))?;
     Ok(GameRow {
         host_player_id,
         revision,
         last_undo_rev,
+        show_erased_strokes: show_erased_strokes != 0,
     })
 }
 
@@ -110,7 +112,11 @@ fn get_open_frame(
         .optional()?)
 }
 
-fn previous_frame_end(conn: &rusqlite::Connection, game_id: i64, frame_index: i64) -> Result<i64, ApiError> {
+fn previous_frame_end(
+    conn: &rusqlite::Connection,
+    game_id: i64,
+    frame_index: i64,
+) -> Result<i64, ApiError> {
     if frame_index <= 0 {
         return Ok(-1);
     }
@@ -186,7 +192,10 @@ pub async fn meta(
         frames.push(f?);
     }
 
-    let title: String = conn.query_row("SELECT title FROM games WHERE id = ?1", [game_id], |r| r.get(0))?;
+    let title: String =
+        conn.query_row("SELECT title FROM games WHERE id = ?1", [game_id], |r| {
+            r.get(0)
+        })?;
 
     Ok(Json(MetaResp {
         id: game_id,
@@ -195,6 +204,7 @@ pub async fn meta(
         is_host: game.host_player_id == player.id,
         revision: game.revision,
         last_undo_rev: game.last_undo_rev,
+        show_erased_strokes: game.show_erased_strokes,
         members,
         frames,
     }))
@@ -363,7 +373,10 @@ pub async fn post_action(
     body: axum::body::Bytes,
 ) -> Result<Response, ApiError> {
     if body.is_empty() {
-        return Err(ApiError::bad_request("empty_action", "Action body is empty"));
+        return Err(ApiError::bad_request(
+            "empty_action",
+            "Action body is empty",
+        ));
     }
     let kind = body[0];
     let payload = &body[1..];
@@ -388,7 +401,8 @@ pub async fn post_action(
     if kind == 1 {
         let target_seq = read_u32_le(payload) as i64;
         if target_seq == open.end_seq && target_seq > prev_end {
-            let (new_rev, frame_deleted) = perform_undo(&tx, game_id, &open, prev_end, game.revision)?;
+            let (new_rev, frame_deleted) =
+                perform_undo(&tx, game_id, &open, prev_end, game.revision)?;
             tx.commit()?;
             return Ok((
                 StatusCode::OK,
@@ -476,7 +490,11 @@ pub async fn finish_frame(
     Path(game_id): Path<i64>,
     Json(req): Json<FinishFrameReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    if !req.cam_x.is_finite() || !req.cam_y.is_finite() || !req.cam_zoom.is_finite() || req.cam_zoom <= 0.0 {
+    if !req.cam_x.is_finite()
+        || !req.cam_y.is_finite()
+        || !req.cam_zoom.is_finite()
+        || req.cam_zoom <= 0.0
+    {
         return Err(ApiError::bad_request(
             "invalid_camera",
             "Camera values must be finite and zoom must be positive",
@@ -519,7 +537,14 @@ pub async fn finish_frame(
     tx.execute(
         "UPDATE frames SET is_open = 0, cam_x = ?1, cam_y = ?2, cam_zoom = ?3, updated_at = ?4
          WHERE game_id = ?5 AND frame_index = ?6",
-        rusqlite::params![req.cam_x, req.cam_y, req.cam_zoom, now_ts(), game_id, open.frame_index],
+        rusqlite::params![
+            req.cam_x,
+            req.cam_y,
+            req.cam_zoom,
+            now_ts(),
+            game_id,
+            open.frame_index
+        ],
     )?;
     tx.execute(
         "UPDATE games SET revision = ?1 WHERE id = ?2",

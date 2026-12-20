@@ -17,6 +17,14 @@ export function rgbaToHex(color: RGBA): string {
   return `#${toHex(color[0])}${toHex(color[1])}${toHex(color[2])}`;
 }
 
+export function rgbaToHex8(color: RGBA): string {
+  const toHex = (n: number) =>
+    Math.max(0, Math.min(255, Math.round(n)))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(color[0])}${toHex(color[1])}${toHex(color[2])}${toHex(color[3])}`;
+}
+
 export function hexToRgba(hex: string): RGBA {
   const clean = hex.replace('#', '');
   const full =
@@ -25,16 +33,28 @@ export function hexToRgba(hex: string): RGBA {
           .split('')
           .map((c) => c + c)
           .join('')
-      : clean.padEnd(6, '0').slice(0, 6);
+      : clean.padEnd(8, 'f').slice(0, 8);
   const r = parseInt(full.slice(0, 2), 16);
   const g = parseInt(full.slice(2, 4), 16);
   const b = parseInt(full.slice(4, 6), 16);
+  const a = full.length >= 8 ? parseInt(full.slice(6, 8), 16) : 255;
   return [
     Number.isFinite(r) ? r : 0,
     Number.isFinite(g) ? g : 0,
     Number.isFinite(b) ? b : 0,
-    255,
+    Number.isFinite(a) ? a : 255,
   ];
+}
+
+export function rgbaCss(color: RGBA): string {
+  return `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${(color[3] / 255).toFixed(3)})`;
+}
+
+export function formatClock(tsSeconds: number): string {
+  return new Date(tsSeconds * 1000).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export async function copyText(text: string): Promise<boolean> {

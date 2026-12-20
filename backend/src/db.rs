@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS games (
     host_player_id INTEGER NOT NULL REFERENCES players(id),
     revision       INTEGER NOT NULL DEFAULT 0,
     last_undo_rev  INTEGER NOT NULL DEFAULT 0,
+    show_erased_strokes INTEGER NOT NULL DEFAULT 0,
     created_at     INTEGER NOT NULL
 );
 
@@ -74,6 +75,19 @@ CREATE TABLE IF NOT EXISTS actions (
         )?;
         conn.execute(
             "UPDATE frames SET started_at = updated_at WHERE started_at = 0",
+            [],
+        )?;
+    }
+
+    // Migration for databases created before animation settings existed.
+    let has_show_erased: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('games') WHERE name = 'show_erased_strokes'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_show_erased == 0 {
+        conn.execute(
+            "ALTER TABLE games ADD COLUMN show_erased_strokes INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }

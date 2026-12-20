@@ -146,9 +146,18 @@ export class ApiClient {
 
   async patchGame(
     id: number,
-    patch: { title?: string; host_player_id?: number },
+    patch: {
+      title?: string;
+      host_player_id?: number;
+      show_erased_strokes?: boolean;
+    },
   ) {
-    return this.json<{ id: number; title: string; host_player_id: number }>(
+    return this.json<{
+      id: number;
+      title: string;
+      host_player_id: number;
+      show_erased_strokes: boolean;
+    }>(
       'PATCH',
       `/api/games/${id}`,
       patch,

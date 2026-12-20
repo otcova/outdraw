@@ -1,6 +1,7 @@
 import { ApiClient, ApiError } from '../api';
 import type { GameListItem, Me, PlayerListItem } from '../types';
 import { makeIconButton, makeLabeledButton, setIcon } from './icons';
+import { ShortcutsModal } from './shortcuts';
 import { copyText, el, formatRelativeTime, playerUrl } from './utils';
 
 export interface FolderCallbacks {
@@ -32,6 +33,7 @@ export class FolderView {
   private secretAnchor!: HTMLButtonElement;
   private secretBody!: HTMLDivElement;
   private secretNotice: { text: string; tone: 'ok' | 'error' } | null = null;
+  private shortcutsModal: ShortcutsModal | null = null;
 
   private rootPanelEl: HTMLElement | null = null;
   private rootPlayersEl: HTMLDivElement | null = null;
@@ -67,6 +69,17 @@ export class FolderView {
     if (this.me.is_root) {
       userWrap.appendChild(el('span', 'badge root-badge', 'RootAdmin'));
     }
+    const shortcutsBtn = makeIconButton(
+      'settings',
+      'Keyboard shortcuts',
+      16,
+      'icon-btn',
+    );
+    shortcutsBtn.addEventListener('click', () => {
+      this.closeSecretPopover();
+      this.shortcutsModal?.open();
+    });
+    userWrap.appendChild(shortcutsBtn);
     this.secretAnchor = makeIconButton('key', 'Your secret link', 16, 'icon-btn');
     this.secretAnchor.addEventListener('click', () => {
       if (this.secretPopover.style.display === 'none') this.openSecretPopover();
@@ -121,12 +134,15 @@ export class FolderView {
     page.appendChild(main);
     this.root.appendChild(page);
     this.buildModals(this.root);
+    this.shortcutsModal = new ShortcutsModal(this.root, this.me.id);
     window.addEventListener('keydown', this.onKeyDown);
     document.addEventListener('pointerdown', this.onDocumentPointerDown);
   }
 
   destroy(): void {
     this.mounted = false;
+    this.shortcutsModal?.destroy();
+    this.shortcutsModal = null;
     window.removeEventListener('keydown', this.onKeyDown);
     document.removeEventListener('pointerdown', this.onDocumentPointerDown);
   }
@@ -232,7 +248,7 @@ export class FolderView {
       el(
         'p',
         'secret-explainer',
-        'Your secret link is your player ID and key. Anyone who has it can open your games and draw as you. Keep it private — if it may have leaked, generate a new one.',
+        'Your secret link is your player ID and key. Anyone who has it can open your games and draw as you. Keep it private.',
       ),
     );
     const link = playerUrl(this.callbacks.getToken());
@@ -288,7 +304,7 @@ export class FolderView {
     this.gamesListEl.innerHTML = '';
     if (this.me.games.length === 0) {
       this.gamesListEl.appendChild(
-        el('div', 'empty-state', 'No games yet — create one to start drawing.'),
+        el('div', 'empty-state', 'No games yet.'),
       );
       return;
     }
@@ -464,7 +480,6 @@ export class FolderView {
       info.appendChild(el('span', 'member-name', player.username));
       info.appendChild(el('span', 'muted-text', `#${player.id}`));
       if (player.is_root) info.appendChild(el('span', 'badge root-badge', 'RootAdmin'));
-      if (player.id === this.me.id) info.appendChild(el('span', 'badge you-badge', 'You'));
       row.appendChild(info);
 
       const controls = el('div', 'row');

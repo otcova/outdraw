@@ -62,6 +62,7 @@ pub struct GameCreatedResp {
 pub struct PatchGameReq {
     pub title: Option<String>,
     pub host_player_id: Option<i64>,
+    pub show_erased_strokes: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,6 +124,7 @@ pub struct MetaResp {
     pub is_host: bool,
     pub revision: i64,
     pub last_undo_rev: i64,
+    pub show_erased_strokes: bool,
     pub members: Vec<MemberInfo>,
     pub frames: Vec<FrameInfo>,
 }

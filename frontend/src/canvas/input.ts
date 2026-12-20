@@ -1,6 +1,6 @@
 import { computeStrokeBBox } from '../binary';
 import type { Stroke, StrokePoint, ToolState } from '../types';
-import type { CanvasEngine } from './engine';
+import { ZOOM_MAX, ZOOM_MIN, type CanvasEngine } from './engine';
 import { simplifyRDP, speedToWidthScale, updateSmoothedSpeed } from './simplify';
 
 export interface InputCallbacks {
@@ -11,6 +11,10 @@ export interface InputCallbacks {
   onCancelStroke?(): void;
   onEraseAt(worldX: number, worldY: number, radiusWorld: number): void;
   onPickColor?(screenX: number, screenY: number): void;
+  onSelectStart?(screenX: number, screenY: number, shiftKey: boolean): void;
+  onSelectMove?(screenX: number, screenY: number): void;
+  onSelectEnd?(): void;
+  onSelectCancel?(): void;
 }
 
 interface PointerRecord {
@@ -20,7 +24,7 @@ interface PointerRecord {
   button: number;
 }
 
-type InputMode = 'idle' | 'stroke' | 'erase' | 'pan' | 'pinch';
+type InputMode = 'idle' | 'stroke' | 'erase' | 'select' | 'pan' | 'pinch';
 
 interface PanState {
   pointerId: number;
@@ -70,6 +74,7 @@ export class InputController {
 
   private erasePointerId: number | null = null;
   private eraseLastScreen = { x: 0, y: 0 };
+  private selectPointerId: number | null = null;
 
   private panState: PanState | null = null;
   private pinchState: PinchState | null = null;
@@ -87,7 +92,9 @@ export class InputController {
     canvas.addEventListener('pointermove', this.onPointerMove);
     canvas.addEventListener('pointerup', this.onPointerUp);
     canvas.addEventListener('pointercancel', this.onPointerCancel);
+    canvas.addEventListener('mousedown', this.onMouseDown);
     canvas.addEventListener('contextmenu', this.onContextMenu);
+    canvas.addEventListener('auxclick', this.onContextMenu);
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
@@ -100,7 +107,9 @@ export class InputController {
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
     this.canvas.removeEventListener('pointercancel', this.onPointerCancel);
+    this.canvas.removeEventListener('mousedown', this.onMouseDown);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+    this.canvas.removeEventListener('auxclick', this.onContextMenu);
     this.canvas.removeEventListener('wheel', this.onWheel);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
@@ -108,7 +117,7 @@ export class InputController {
   }
 
   isActivelyDrawing(): boolean {
-    return this.mode === 'stroke' || this.mode === 'erase';
+    return this.mode === 'stroke' || this.mode === 'erase' || this.mode === 'select';
   }
 
   isPointerDown(): boolean {
@@ -122,6 +131,10 @@ export class InputController {
       this.engine.setPreview(null);
       this.mode = 'idle';
       this.callbacks.onCancelStroke?.();
+    } else if (this.mode === 'select') {
+      this.selectPointerId = null;
+      this.mode = 'idle';
+      this.callbacks.onSelectCancel?.();
     }
   }
 
@@ -134,6 +147,11 @@ export class InputController {
     const tool = this.callbacks.getTool();
     return (10 + Math.max(0, tool.size) * 0.6) / this.engine.camera.zoom;
   }
+
+  private onMouseDown = (e: MouseEvent) => {
+    // Prevent middle-click autoscroll; middle click is the color picker.
+    if (e.button === 1) e.preventDefault();
+  };
 
   private onContextMenu = (e: Event) => {
     e.preventDefault();
@@ -174,9 +192,15 @@ export class InputController {
     }
 
     if (this.activePointers.size === 1) {
+      // Middle mouse button picks a color, matching the eyedropper tool.
+      if (e.pointerType === 'mouse' && e.button === 1) {
+        e.preventDefault();
+        this.callbacks.onPickColor?.(pt.x, pt.y);
+        this.mode = 'idle';
+        return;
+      }
       const wantsPan =
-        e.pointerType === 'mouse' &&
-        (this.spaceHeld || e.button === 1 || e.button === 2);
+        e.pointerType === 'mouse' && (this.spaceHeld || e.button === 2);
       if (wantsPan) {
         this.startPan(e.pointerId, pt.x, pt.y);
         return;
@@ -191,7 +215,7 @@ export class InputController {
     }
 
     if (this.activePointers.size === 2) {
-      // Second finger: cancel any accidental stroke and start pinch/pan.
+      // Second finger: cancel any accidental stroke/selection and start pinch/pan.
       if (this.mode === 'stroke') {
         this.activeStroke = null;
         this.strokePointerId = null;
@@ -200,6 +224,10 @@ export class InputController {
       }
       if (this.mode === 'erase') {
         this.erasePointerId = null;
+      }
+      if (this.mode === 'select') {
+        this.selectPointerId = null;
+        this.callbacks.onSelectCancel?.();
       }
       this.panState = null;
       this.startPinch();
@@ -240,6 +268,12 @@ export class InputController {
 
   private startPenOrErase(e: PointerEvent, sx: number, sy: number): void {
     const tool = this.callbacks.getTool();
+    if (tool.mode === 'select') {
+      this.mode = 'select';
+      this.selectPointerId = e.pointerId;
+      this.callbacks.onSelectStart?.(sx, sy, e.shiftKey);
+      return;
+    }
     if (tool.mode === 'picker') {
       this.callbacks.onPickColor?.(sx, sy);
       this.mode = 'idle';
@@ -334,6 +368,10 @@ export class InputController {
       this.appendStrokePoint(pt.x, pt.y);
       return;
     }
+    if (this.mode === 'select' && e.pointerId === this.selectPointerId) {
+      this.callbacks.onSelectMove?.(pt.x, pt.y);
+      return;
+    }
     if (this.mode === 'erase' && e.pointerId === this.erasePointerId) {
       const moved = Math.hypot(
         pt.x - this.eraseLastScreen.x,
@@ -355,10 +393,11 @@ export class InputController {
     const midSx = (a.x + b.x) / 2;
     const midSy = (a.y + b.y) / 2;
     const dist = Math.hypot(b.x - a.x, b.y - a.y);
+    const ratio = Math.max(0.001, dist / ps.startDist);
     const newZoom = clamp(
-      (ps.startZoom * dist) / ps.startDist,
-      0.05,
-      40,
+      ps.startZoom * Math.pow(ratio, 1.25),
+      ZOOM_MIN,
+      ZOOM_MAX,
     );
     const width = this.engine.width;
     const height = this.engine.height;
@@ -413,6 +452,13 @@ export class InputController {
       this.mode = 'idle';
       return;
     }
+    if (this.mode === 'select' && e.pointerId === this.selectPointerId) {
+      this.selectPointerId = null;
+      this.mode = 'idle';
+      if (isCancel) this.callbacks.onSelectCancel?.();
+      else this.callbacks.onSelectEnd?.();
+      return;
+    }
     if (this.mode === 'pan' && this.panState && e.pointerId === this.panState.pointerId) {
       this.panState = null;
       this.mode = 'idle';
@@ -441,14 +487,32 @@ export class InputController {
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
-    const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
-    const oldZoom = this.engine.camera.zoom;
-    const newZoom = clamp(oldZoom * Math.exp(-delta * 0.0015), 0.05, 40);
-    const world = this.engine.screenToWorld(sx, sy);
+    const unit =
+      e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1;
+    const cam = this.engine.camera;
+    // Trackpad pinch gestures arrive as ctrl+wheel; two-finger scroll pans
+    // like a document/PDF viewer.
+    if (e.ctrlKey || e.metaKey) {
+      const deltaY = e.deltaY * unit;
+      const newZoom = clamp(
+        cam.zoom * Math.exp(-deltaY * 0.01),
+        ZOOM_MIN,
+        ZOOM_MAX,
+      );
+      const world = this.engine.screenToWorld(sx, sy);
+      this.engine.setCamera({
+        x: world.x - (sx - this.engine.width / 2) / newZoom,
+        y: world.y - (sy - this.engine.height / 2) / newZoom,
+        zoom: newZoom,
+      });
+      return;
+    }
+    const dx = e.deltaX * unit;
+    const dy = e.deltaY * unit;
     this.engine.setCamera({
-      x: world.x - (sx - this.engine.width / 2) / newZoom,
-      y: world.y - (sy - this.engine.height / 2) / newZoom,
-      zoom: newZoom,
+      x: cam.x + dx / cam.zoom,
+      y: cam.y + dy / cam.zoom,
+      zoom: cam.zoom,
     });
   };
 }

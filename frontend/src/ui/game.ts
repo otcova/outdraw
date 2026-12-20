@@ -24,7 +24,13 @@ import { PlaybackController } from './playback';
 import { SettingsModal } from './settings';
 import { Toolbar } from './toolbar';
 import { iconMarkup, makeIconButton, makeLabeledButton } from './icons';
-import { el } from './utils';
+import {
+  eventToBinding,
+  loadShortcuts,
+  type ShortcutAction,
+  type ShortcutMap,
+} from './shortcuts';
+import { el, formatClock, formatRelativeTime } from './utils';
 
 export interface GameViewCallbacks {
   onExitToFolder(): void;
@@ -44,7 +50,19 @@ interface AnimationState {
   toCam: Camera;
   fromCutoff: number;
   toCutoff: number;
+  suppressedSeqs: Set<number> | null;
   rafId: number;
+}
+
+interface SelectionDragState {
+  kind: 'move' | 'scale' | 'rotate';
+  startWorld: { x: number; y: number };
+  center: { x: number; y: number };
+  startAngle: number;
+  startDist: number;
+  baseStrokes: Stroke[];
+  transformed: Stroke[];
+  changed: boolean;
 }
 
 const MAX_U32 = 0xffffffff;
@@ -70,11 +88,13 @@ export class GameView {
 
   private container: HTMLDivElement;
   private canvas: HTMLCanvasElement;
-  private presenceEl: HTMLDivElement;
-  private titleEl: HTMLDivElement;
-  private topRightSep: HTMLSpanElement;
+  private presenceBtn: HTMLButtonElement;
+  private presencePopover: HTMLDivElement;
+  private presenceOpen = false;
+  private titleEl: HTMLSpanElement;
+  private titleMuralBtn: HTMLButtonElement;
+  private topLeftSep: HTMLSpanElement;
   private settingsBtn: HTMLButtonElement;
-  private muralBtn: HTMLButtonElement;
   private overlayRoot: HTMLDivElement;
   private fatalEl: HTMLDivElement;
 
@@ -108,6 +128,10 @@ export class GameView {
   private blockingOp = false;
   private frameStartPromise: Promise<boolean> | null = null;
   private erasingTargets = new Set<number>();
+  private shortcuts: ShortcutMap;
+  private selectedSeqs = new Set<number>();
+  private selectionBounds: [number, number, number, number] | null = null;
+  private selectionDrag: SelectionDragState | null = null;
 
   private saveError = false;
   private pollError = false;
@@ -134,33 +158,42 @@ export class GameView {
     this.canvas.className = 'draw-canvas';
     this.container.appendChild(this.canvas);
 
+    this.shortcuts = loadShortcuts(this.me.id);
     const topLeft = el('div', 'game-top-left top-pill');
-    this.titleEl = el('div', 'top-title', 'Loading…');
-    topLeft.appendChild(this.titleEl);
-    this.presenceEl = el('div', 'presence-chip');
-    this.presenceEl.style.display = 'none';
-    topLeft.appendChild(this.presenceEl);
-    this.topRightSep = el('span', 'top-pill-sep');
-    this.topRightSep.style.display = 'none';
-    topLeft.appendChild(this.topRightSep);
     this.settingsBtn = makeIconButton(
       'settings',
-      'Game settings',
+      'Settings',
       18,
       'embedded-icon-btn',
     );
-    this.settingsBtn.style.display = 'none';
     this.settingsBtn.addEventListener('click', () => this.openSettings());
     topLeft.appendChild(this.settingsBtn);
-    this.muralBtn = makeIconButton(
-      'layout',
-      'Mural view',
-      18,
-      'embedded-icon-btn',
-    );
-    this.muralBtn.style.display = 'none';
-    this.muralBtn.addEventListener('click', () => this.toggleMural());
-    topLeft.appendChild(this.muralBtn);
+    this.topLeftSep = el('span', 'top-pill-sep');
+    topLeft.appendChild(this.topLeftSep);
+
+    this.titleMuralBtn = el('button', 'title-mural-btn');
+    this.titleMuralBtn.type = 'button';
+    this.titleMuralBtn.title = 'Open mural';
+    const titleIcon = el('span', 'title-mural-icon');
+    titleIcon.innerHTML = iconMarkup('layout', 16);
+    this.titleEl = el('span', 'top-title', 'Loading…');
+    this.titleMuralBtn.appendChild(titleIcon);
+    this.titleMuralBtn.appendChild(this.titleEl);
+    this.titleMuralBtn.addEventListener('click', () => this.toggleMural());
+    topLeft.appendChild(this.titleMuralBtn);
+
+    this.presenceBtn = el('button', 'presence-chip');
+    this.presenceBtn.type = 'button';
+    this.presenceBtn.style.display = 'none';
+    this.presenceBtn.setAttribute('aria-expanded', 'false');
+    this.presenceBtn.addEventListener('click', () => this.togglePresencePopover());
+    topLeft.appendChild(this.presenceBtn);
+
+    this.presencePopover = el('div', 'presence-popover');
+    this.presencePopover.style.display = 'none';
+    this.presencePopover.setAttribute('role', 'dialog');
+    this.presencePopover.setAttribute('aria-label', 'Current drawing');
+    topLeft.appendChild(this.presencePopover);
     this.container.appendChild(topLeft);
 
     const topRight = el('div', 'game-top-right');
@@ -194,8 +227,13 @@ export class GameView {
 
     this.toolbar = new Toolbar(this.overlayRoot, this.tool, {
       onToolChange: (tool) => {
+        const prevMode = this.tool.mode;
         this.tool = tool;
         this.canvas.classList.toggle('picker-cursor', tool.mode === 'picker');
+        this.canvas.classList.toggle('select-cursor', tool.mode === 'select');
+        if (tool.mode !== 'select' && (prevMode === 'select' || this.selectedSeqs.size > 0)) {
+          this.clearSelection();
+        }
       },
       onUndo: () => {
         void this.performUndo();
@@ -233,6 +271,9 @@ export class GameView {
         if (this.meta) this.meta.title = title;
         this.titleEl.textContent = title;
       },
+      onShortcutsChanged: () => {
+        this.shortcuts = loadShortcuts(this.me.id);
+      },
     });
 
     this.input = new InputController(this.canvas, this.engine, {
@@ -248,9 +289,14 @@ export class GameView {
       },
       onEraseAt: (wx, wy, radius) => this.handleEraseAt(wx, wy, radius),
       onPickColor: (sx, sy) => this.handlePickColor(sx, sy),
+      onSelectStart: (sx, sy, shift) => this.handleSelectStart(sx, sy, shift),
+      onSelectMove: (sx, sy) => this.handleSelectMove(sx, sy),
+      onSelectEnd: () => this.handleSelectEnd(),
+      onSelectCancel: () => this.handleSelectCancel(),
     });
 
     window.addEventListener('keydown', this.onKeyDown);
+    document.addEventListener('pointerdown', this.onDocumentPointerDown);
 
     this.updateUI();
     void this.loadInitial();
@@ -263,10 +309,11 @@ export class GameView {
     if (this.animation) cancelAnimationFrame(this.animation.rafId);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('keydown', this.onKeyDown);
+    document.removeEventListener('pointerdown', this.onDocumentPointerDown);
     this.input.destroy();
     this.toolbar.destroy();
     this.engine.destroy();
-    this.settings.close();
+    this.settings.destroy();
     this.mosaic.hide();
     this.container.remove();
   }
@@ -380,6 +427,19 @@ export class GameView {
     return true;
   }
 
+  private isViewingLatest(): boolean {
+    if (!this.meta) return false;
+    return (
+      this.meta.frames.length === 0 ||
+      this.viewingFrameIndex === this.meta.frames.length - 1
+    );
+  }
+
+  private isOwnLatestOpenFrame(): boolean {
+    const open = this.getOpenFrame();
+    return !!open && open.author_id === this.me.id && this.isViewingLatest();
+  }
+
   private canUndoNow(): boolean {
     if (!this.canDrawCanvasNow() || this.pendingWrites > 0) return false;
     const open = this.getOpenFrame();
@@ -429,11 +489,68 @@ export class GameView {
     );
   }
 
-  private computeVisibleStrokes(cutoff: number): Stroke[] {
+  // Stable UI capability flags: transient network writes / blocking requests
+  // must not make buttons visibly flicker disabled/enabled.
+  private canUndoUi(): boolean {
+    if (!this.meta || !this.canPaint() || !this.isViewingLatest()) return false;
+    const open = this.getOpenFrame();
+    if (!open || open.author_id !== this.me.id) return false;
+    const prevEnd = this.prevFrameEnd(open);
+    const lastSeq = this.actions.length - 1;
+    return lastSeq > prevEnd && !!this.actions[lastSeq];
+  }
+
+  private canRedoUi(): boolean {
+    if (
+      !this.meta ||
+      !this.canPaint() ||
+      !this.isViewingLatest() ||
+      this.redoStack.length === 0
+    ) {
+      return false;
+    }
+    const open = this.getOpenFrame();
+    return !open || open.author_id === this.me.id;
+  }
+
+  private canFinishUi(): boolean {
+    return (
+      !!this.meta &&
+      this.canPaint() &&
+      this.isViewingLatest() &&
+      this.isOwnLatestOpenFrame()
+    );
+  }
+
+  private canReopenUi(): boolean {
+    if (
+      !this.meta ||
+      !this.canPaint() ||
+      !this.isViewingLatest() ||
+      this.getOpenFrame() !== null
+    ) {
+      return false;
+    }
+    const frames = this.meta.frames;
+    if (frames.length === 0) return false;
+    const latest = frames[frames.length - 1];
+    if (latest.is_open) return false;
+    return (
+      latest.author_id === this.me.id ||
+      this.meta.is_host ||
+      this.me.is_root
+    );
+  }
+
+  private computeVisibleStrokes(
+    cutoff: number,
+    suppressedSeqs?: ReadonlySet<number> | null,
+  ): Stroke[] {
     const map = new Map<number, Stroke>();
     for (const action of this.actions) {
       if (action.seq > cutoff) break;
       if (action.kind === 0 && action.stroke) {
+        if (suppressedSeqs?.has(action.seq)) continue;
         map.set(action.seq, {
           ...action.stroke,
           seq: action.seq,
@@ -444,6 +561,18 @@ export class GameView {
       }
     }
     return Array.from(map.values());
+  }
+
+  private computeVisibleStrokeSeqs(cutoff: number): Set<number> {
+    const visible = new Set<number>();
+    for (const action of this.actions) {
+      if (action.seq > cutoff) break;
+      if (action.kind === 0) visible.add(action.seq);
+      else if (action.kind === 1 && action.targetSeq !== undefined) {
+        visible.delete(action.targetSeq);
+      }
+    }
+    return visible;
   }
 
   private getCurrentCutoff(): number {
@@ -604,13 +733,13 @@ export class GameView {
       });
       this.playback.setVisible(true);
       this.settingsBtn.style.display = 'none';
-      this.muralBtn.style.display = 'none';
-      this.topRightSep.style.display = 'none';
-      this.updatePresence();
+      this.titleMuralBtn.disabled = true;
+      this.topLeftSep.style.display = 'none';
+      this.closePresencePopover();
+      this.presenceBtn.style.display = 'none';
       return;
     }
     const meta = this.meta;
-    const canDraw = this.canDrawCanvasNow();
     const open = this.getOpenFrame();
     const viewingLatest =
       meta.frames.length === 0 ||
@@ -620,9 +749,7 @@ export class GameView {
       viewingLatest &&
       !!open &&
       open.author_id === this.me.id;
-    const showSettings =
-      !this.cameraMode && (meta.is_host || this.me.is_root);
-    const showMural = !this.cameraMode;
+    const showSettings = !this.cameraMode;
     const drawingAvailable =
       !this.cameraMode &&
       this.canPaint() &&
@@ -632,18 +759,18 @@ export class GameView {
     this.toolbar.setVisible(this.cameraMode || drawingAvailable);
     this.toolbar.setState({
       cameraMode: this.cameraMode,
-      canUndo: this.canUndoNow(),
-      canRedo: this.canRedoNow(),
-      canFinish: this.canFinishNow(),
-      canReopen: this.canReopenNow(),
+      canUndo: this.canUndoUi(),
+      canRedo: this.canRedoUi(),
+      canFinish: this.canFinishUi(),
+      canReopen: this.canReopenUi(),
       showFinish,
-      disabled: !canDraw,
+      disabled: false,
       cameraDisabled: this.pendingWrites > 0 || this.blockingOp,
     });
     this.settingsBtn.style.display = showSettings ? '' : 'none';
-    this.muralBtn.style.display = showMural ? '' : 'none';
-    this.muralBtn.disabled = this.blockingOp || this.animation !== null;
-    this.topRightSep.style.display = showMural ? '' : 'none';
+    this.titleMuralBtn.disabled =
+      this.cameraMode || this.blockingOp || this.animation !== null;
+    this.topLeftSep.style.display = showSettings ? '' : 'none';
     this.playback.setVisible(!this.cameraMode);
     this.playback.update({
       currentIndex: this.viewingFrameIndex,
@@ -652,26 +779,119 @@ export class GameView {
         this.cameraMode || this.blockingOp || this.animation !== null,
     });
     this.updatePresence();
+    if (
+      this.tool.mode === 'select' &&
+      this.selectedSeqs.size > 0 &&
+      !this.selectionDrag
+    ) {
+      this.updateSelectionOverlay();
+    }
   }
 
   private updatePresence(): void {
     if (this.destroyed) return;
     const open = this.getOpenFrame();
-    if (!open || open.author_id === this.me.id || this.cameraMode) {
-      this.presenceEl.style.display = 'none';
-      this.presenceEl.textContent = '';
+    const ownDrawableFrame = open?.author_id === this.me.id && this.canPaint();
+    if (!open || ownDrawableFrame || this.cameraMode) {
+      this.presenceBtn.style.display = 'none';
+      this.presenceBtn.innerHTML = '';
+      this.closePresencePopover();
       return;
     }
-    this.presenceEl.innerHTML = '';
+    this.presenceBtn.innerHTML = '';
     const icon = el('span', 'presence-icon');
     icon.innerHTML = iconMarkup('pen', 14);
     const name = el('span', 'presence-name', open.author_username);
     const verb = el('span', 'presence-verb', ' is drawing');
-    this.presenceEl.appendChild(icon);
-    this.presenceEl.appendChild(name);
-    this.presenceEl.appendChild(verb);
-    this.presenceEl.title = `${open.author_username} is drawing — drawing is locked`;
-    this.presenceEl.style.display = '';
+    const chevron = el('span', 'presence-chevron');
+    chevron.innerHTML = iconMarkup('chevron-down', 13);
+    this.presenceBtn.appendChild(icon);
+    this.presenceBtn.appendChild(name);
+    this.presenceBtn.appendChild(verb);
+    this.presenceBtn.appendChild(chevron);
+    this.presenceBtn.title = `${open.author_username} is drawing — click for details`;
+    this.presenceBtn.style.display = '';
+    this.presenceBtn.setAttribute('aria-expanded', String(this.presenceOpen));
+    if (this.presenceOpen) this.renderPresencePopover(open);
+  }
+
+  private togglePresencePopover(): void {
+    const open = this.getOpenFrame();
+    if (
+      !open ||
+      (open.author_id === this.me.id && this.canPaint()) ||
+      this.cameraMode
+    ) {
+      return;
+    }
+    this.presenceOpen = !this.presenceOpen;
+    this.presenceBtn.setAttribute('aria-expanded', String(this.presenceOpen));
+    if (this.presenceOpen) this.renderPresencePopover(open);
+    else this.presencePopover.style.display = 'none';
+  }
+
+  private closePresencePopover(): void {
+    this.presenceOpen = false;
+    this.presencePopover.style.display = 'none';
+    this.presencePopover.innerHTML = '';
+    this.presenceBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  private onDocumentPointerDown = (e: PointerEvent) => {
+    if (!this.presenceOpen) return;
+    const target = e.target as Node | null;
+    if (!target) return;
+    if (
+      this.presencePopover.contains(target) ||
+      this.presenceBtn.contains(target)
+    ) {
+      return;
+    }
+    this.closePresencePopover();
+  };
+
+  private renderPresencePopover(open: FrameInfo): void {
+    this.presencePopover.innerHTML = '';
+    const head = el('div', 'presence-popover-head');
+    const title = el('div', 'presence-popover-title');
+    const icon = el('span', 'presence-icon');
+    icon.innerHTML = iconMarkup('pen', 15);
+    title.appendChild(icon);
+    title.appendChild(el('span', '', `${open.author_username} is drawing`));
+    head.appendChild(title);
+    const closeBtn = makeIconButton('close', 'Close', 16, 'icon-btn');
+    closeBtn.addEventListener('click', () => this.closePresencePopover());
+    head.appendChild(closeBtn);
+    this.presencePopover.appendChild(head);
+
+    const started = open.started_at > 0 ? open.started_at : open.updated_at;
+    const details = el('div', 'presence-details');
+    const addRow = (label: string, value: string) => {
+      const row = el('div', 'presence-detail-row');
+      row.appendChild(el('span', 'presence-detail-label', label));
+      row.appendChild(el('span', 'presence-detail-value', value));
+      details.appendChild(row);
+    };
+    addRow('Started', `${formatRelativeTime(started)} (${formatClock(started)})`);
+    addRow(
+      'Last update',
+      `${formatRelativeTime(open.updated_at)} (${formatClock(open.updated_at)})`,
+    );
+    this.presencePopover.appendChild(details);
+
+    if (this.meta && (this.meta.is_host || this.me.is_root)) {
+      const forceBtn = el('button', 'tool-btn danger presence-force-btn', 'Finish current drawing');
+      forceBtn.type = 'button';
+      forceBtn.addEventListener('click', () => {
+        void this.forceFinishCurrent(forceBtn);
+      });
+      this.presencePopover.appendChild(forceBtn);
+    } else {
+      this.presencePopover.appendChild(
+        el('div', 'muted-text presence-note', 'Drawing is locked until it is finished.'),
+      );
+    }
+    this.presencePopover.style.display = '';
   }
 
   private updateWarning(): void {
@@ -985,16 +1205,313 @@ export class GameView {
   }
 
   private handlePickColor(screenX: number, screenY: number): void {
+    if (!this.meta || this.cameraMode) return;
     const picked = this.engine.sampleColor(screenX, screenY);
     if (!picked) return;
+    const nextMode = this.tool.mode === 'picker' ? 'pen' : this.tool.mode;
     this.tool = {
       ...this.tool,
-      mode: 'pen',
+      mode: nextMode,
       color: picked,
     };
     this.toolbar.setTool(this.tool);
     this.toolbar.rememberColor(picked);
     this.canvas.classList.remove('picker-cursor');
+  }
+
+  // -------------------------------------------------------------- selection
+
+  private cloneStroke(stroke: Stroke): Stroke {
+    return {
+      ...stroke,
+      color: [...stroke.color] as Stroke['color'],
+      points: stroke.points.map((p) => ({ ...p })),
+      bbox: [...stroke.bbox] as Stroke['bbox'],
+    };
+  }
+
+  private boundsOfStrokes(strokes: Stroke[]): [number, number, number, number] | null {
+    if (strokes.length === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const stroke of strokes) {
+      const [a, b, c, d] = stroke.bbox;
+      if (a < minX) minX = a;
+      if (b < minY) minY = b;
+      if (c > maxX) maxX = c;
+      if (d > maxY) maxY = d;
+    }
+    if (!Number.isFinite(minX)) return null;
+    return [minX, minY, maxX, maxY];
+  }
+
+  private selectableStrokes(): Stroke[] {
+    const open = this.getOpenFrame();
+    if (!open) return [];
+    const prevEnd = this.prevFrameEnd(open);
+    const cutoff = this.getCurrentCutoff();
+    return this.computeVisibleStrokes(cutoff).filter(
+      (stroke) =>
+        stroke.seq !== undefined &&
+        stroke.seq > prevEnd &&
+        !stroke.pending,
+    );
+  }
+
+  private updateSelectionOverlay(): void {
+    const selected = this.selectableStrokes().filter(
+      (stroke) => stroke.seq !== undefined && this.selectedSeqs.has(stroke.seq),
+    );
+    if (selected.length === 0) {
+      this.selectedSeqs.clear();
+      this.selectionBounds = null;
+      this.engine.setSelectionBounds(null);
+      return;
+    }
+    const present = new Set<number>();
+    for (const stroke of selected) {
+      if (stroke.seq !== undefined) present.add(stroke.seq);
+    }
+    for (const seq of Array.from(this.selectedSeqs)) {
+      if (!present.has(seq)) this.selectedSeqs.delete(seq);
+    }
+    this.selectionBounds = this.boundsOfStrokes(selected);
+    this.engine.setSelectionBounds(this.selectionBounds);
+  }
+
+  private clearSelection(render = true): void {
+    this.selectedSeqs.clear();
+    this.selectionBounds = null;
+    this.selectionDrag = null;
+    this.engine.setSelectionBounds(null);
+    if (render) this.renderCurrent();
+  }
+
+  private getSelectionScreenGeometry(): {
+    corners: Array<{ x: number; y: number }>;
+    rotation: { x: number; y: number };
+    rect: { minX: number; minY: number; maxX: number; maxY: number };
+  } | null {
+    const bounds = this.selectionBounds;
+    if (!bounds) return null;
+    const [minX, minY, maxX, maxY] = bounds;
+    const corners = [
+      this.engine.worldToScreen(minX, minY),
+      this.engine.worldToScreen(maxX, minY),
+      this.engine.worldToScreen(maxX, maxY),
+      this.engine.worldToScreen(minX, maxY),
+    ];
+    const topCenter = this.engine.worldToScreen((minX + maxX) / 2, minY);
+    const xs = corners.map((p) => p.x);
+    const ys = corners.map((p) => p.y);
+    return {
+      corners,
+      rotation: { x: topCenter.x, y: topCenter.y - 28 },
+      rect: {
+        minX: Math.min(...xs),
+        minY: Math.min(...ys),
+        maxX: Math.max(...xs),
+        maxY: Math.max(...ys),
+      },
+    };
+  }
+
+  private handleSelectStart(screenX: number, screenY: number, shift: boolean): void {
+    if (this.tool.mode !== 'select' || !this.canDrawCanvasNow()) return;
+    const geometry = this.getSelectionScreenGeometry();
+    if (!shift && geometry && this.selectedSeqs.size > 0) {
+      const dist = (p: { x: number; y: number }) =>
+        Math.hypot(screenX - p.x, screenY - p.y);
+      let kind: SelectionDragState['kind'] | null = null;
+      if (dist(geometry.rotation) <= 11) kind = 'rotate';
+      else if (geometry.corners.some((p) => dist(p) <= 10)) kind = 'scale';
+      else if (
+        screenX >= geometry.rect.minX &&
+        screenX <= geometry.rect.maxX &&
+        screenY >= geometry.rect.minY &&
+        screenY <= geometry.rect.maxY
+      ) {
+        kind = 'move';
+      }
+      if (kind) {
+        const base = this.selectableStrokes()
+          .filter((stroke) => stroke.seq !== undefined && this.selectedSeqs.has(stroke.seq))
+          .map((stroke) => this.cloneStroke(stroke));
+        if (base.length > 0) {
+          const bounds = this.boundsOfStrokes(base);
+          if (bounds) {
+            const [minX, minY, maxX, maxY] = bounds;
+            const center = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+            const world = this.engine.screenToWorld(screenX, screenY);
+            const dx = world.x - center.x;
+            const dy = world.y - center.y;
+            this.selectionDrag = {
+              kind,
+              startWorld: world,
+              center,
+              startAngle: Math.atan2(dy, dx),
+              startDist: Math.max(0.0000001, Math.hypot(dx, dy)),
+              baseStrokes: base,
+              transformed: base,
+              changed: false,
+            };
+            return;
+          }
+        }
+      }
+    }
+
+    const world = this.engine.screenToWorld(screenX, screenY);
+    const hit = findTopHit(
+      this.selectableStrokes(),
+      world.x,
+      world.y,
+      Math.max(7, 8 / this.engine.camera.zoom),
+    );
+    if (hit && hit.seq !== undefined) {
+      if (shift) {
+        if (this.selectedSeqs.has(hit.seq)) this.selectedSeqs.delete(hit.seq);
+        else this.selectedSeqs.add(hit.seq);
+      } else {
+        this.selectedSeqs.clear();
+        this.selectedSeqs.add(hit.seq);
+      }
+    } else if (!shift) {
+      this.selectedSeqs.clear();
+    }
+    this.selectionDrag = null;
+    this.updateSelectionOverlay();
+    this.renderCurrent();
+  }
+
+  private transformSelectionStroke(
+    stroke: Stroke,
+    drag: SelectionDragState,
+    deltaX: number,
+    deltaY: number,
+    factor: number,
+    angle: number,
+  ): Stroke {
+    const cx = drag.center.x;
+    const cy = drag.center.y;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const points = stroke.points.map((p) => {
+      if (drag.kind === 'move') {
+        return { ...p, x: p.x + deltaX, y: p.y + deltaY };
+      }
+      const dx = p.x - cx;
+      const dy = p.y - cy;
+      if (drag.kind === 'scale') {
+        return { ...p, x: cx + dx * factor, y: cy + dy * factor };
+      }
+      return {
+        ...p,
+        x: cx + dx * cos - dy * sin,
+        y: cy + dx * sin + dy * cos,
+      };
+    });
+    const next: Stroke = {
+      ...stroke,
+      color: [...stroke.color] as Stroke['color'],
+      points,
+      baseWidth:
+        drag.kind === 'scale'
+          ? Math.max(0.1, Math.min(6553.5, stroke.baseWidth * factor))
+          : stroke.baseWidth,
+    };
+    next.bbox = computeStrokeBBox(next);
+    return next;
+  }
+
+  private handleSelectMove(screenX: number, screenY: number): void {
+    const drag = this.selectionDrag;
+    if (!drag) return;
+    const world = this.engine.screenToWorld(screenX, screenY);
+    let dx = 0;
+    let dy = 0;
+    let factor = 1;
+    let angle = 0;
+    let changed = false;
+    if (drag.kind === 'move') {
+      dx = world.x - drag.startWorld.x;
+      dy = world.y - drag.startWorld.y;
+      changed = Math.hypot(dx, dy) > 0.001;
+    } else if (drag.kind === 'scale') {
+      const distance = Math.hypot(
+        world.x - drag.center.x,
+        world.y - drag.center.y,
+      );
+      factor = Math.max(0.02, Math.min(50, distance / drag.startDist));
+      changed = Math.abs(factor - 1) > 0.0005;
+    } else {
+      const currentAngle = Math.atan2(
+        world.y - drag.center.y,
+        world.x - drag.center.x,
+      );
+      angle = currentAngle - drag.startAngle;
+      changed = Math.abs(angle) > 0.0005;
+    }
+    drag.changed = changed;
+    const transformed = drag.baseStrokes.map((stroke) =>
+      this.transformSelectionStroke(stroke, drag, dx, dy, factor, angle),
+    );
+    drag.transformed = transformed;
+    const cutoff = this.getCurrentCutoff();
+    const rest = this.computeVisibleStrokes(cutoff).filter(
+      (stroke) => stroke.seq === undefined || !this.selectedSeqs.has(stroke.seq),
+    );
+    this.engine.setStrokes([...rest, ...transformed]);
+    this.engine.setSelectionBounds(this.boundsOfStrokes(transformed));
+  }
+
+  private handleSelectEnd(): void {
+    const drag = this.selectionDrag;
+    if (!drag) return;
+    this.selectionDrag = null;
+    if (!drag.changed) {
+      this.updateSelectionOverlay();
+      this.renderCurrent();
+      return;
+    }
+    if (!this.canDrawCanvasNow() || !this.isOwnLatestOpenFrame()) {
+      this.updateSelectionOverlay();
+      this.renderCurrent();
+      return;
+    }
+    const originalSeqs = Array.from(this.selectedSeqs);
+    const transformed = drag.transformed;
+    this.selectedSeqs.clear();
+    this.selectionBounds = null;
+    this.engine.setSelectionBounds(null);
+    for (const stroke of transformed) {
+      const payload = encodeStroke(stroke);
+      this.commitAction({
+        kind: 0,
+        payload,
+        stroke,
+        clearRedo: true,
+      });
+    }
+    for (const seq of originalSeqs) {
+      const payload = encodeErase(seq);
+      this.commitAction({
+        kind: 1,
+        payload,
+        targetSeq: seq,
+        clearRedo: true,
+      });
+    }
+    this.renderCurrent();
+    this.updateUI();
+  }
+
+  private handleSelectCancel(): void {
+    this.selectionDrag = null;
+    this.updateSelectionOverlay();
+    this.renderCurrent();
   }
 
   private handleEraseAt(worldX: number, worldY: number, radiusWorld: number): void {
@@ -1046,6 +1563,7 @@ export class GameView {
 
   private async performUndo(): Promise<void> {
     if (!this.canUndoNow() || this.blockingOp) return;
+    this.clearSelection(false);
     const open = this.getOpenFrame();
     if (!open || open.author_id !== this.me.id) return;
     const prevEnd = this.prevFrameEnd(open);
@@ -1123,6 +1641,7 @@ export class GameView {
 
   private async performRedo(): Promise<void> {
     if (!this.canRedoNow() || this.blockingOp) return;
+    this.clearSelection(false);
     const peek = this.redoStack[this.redoStack.length - 1];
     if (!peek) return;
     this.blockingOp = true;
@@ -1174,6 +1693,7 @@ export class GameView {
 
   private async performReopen(): Promise<void> {
     if (!this.canReopenNow() || this.blockingOp) return;
+    this.clearSelection(false);
     this.blockingOp = true;
     this.pendingWrites++;
     try {
@@ -1211,10 +1731,39 @@ export class GameView {
     }
   }
 
+  private async forceFinishCurrent(btn: HTMLButtonElement): Promise<void> {
+    if (!this.meta || this.blockingOp || this.pendingWrites > 0) return;
+    if (!window.confirm('Finish the current drawing now?')) return;
+    btn.disabled = true;
+    this.blockingOp = true;
+    this.updateUI();
+    try {
+      await this.api.forceFinish(this.gameId);
+      if (this.destroyed) return;
+      this.blockingOp = false;
+      this.closePresencePopover();
+      this.saveError = false;
+      this.updateWarning();
+      await this.refreshMeta();
+    } catch (err) {
+      if (this.destroyed) return;
+      this.saveError = true;
+      this.updateWarning();
+      if (err instanceof ApiError && !err.isNetwork) {
+        void this.pollInternal(true);
+      }
+    } finally {
+      this.blockingOp = false;
+      if (!this.destroyed) this.updateUI();
+    }
+  }
+
   // -------------------------------------------------------------- camera mode
 
   private enterCameraMode(): void {
     if (this.cameraMode || !this.canFinishNow()) return;
+    this.clearSelection(false);
+    this.closePresencePopover();
     this.cameraMode = true;
     this.updateUI();
   }
@@ -1310,6 +1859,7 @@ export class GameView {
     if (isLatest) toCutoff = this.actions.length - 1;
     toCutoff = Math.min(toCutoff, this.actions.length - 1);
     this.viewingFrameIndex = targetIndex;
+    this.clearSelection(false);
 
     const sameCamera =
       Math.abs(fromCam.x - toCam.x) < 0.001 &&
@@ -1327,6 +1877,24 @@ export class GameView {
       500,
       Math.min(1100, 450 + Math.abs(toCutoff - fromCutoff) * 30),
     );
+    let suppressedSeqs: Set<number> | null = null;
+    if (!meta.show_erased_strokes) {
+      const fromFinal = this.computeVisibleStrokeSeqs(fromCutoff);
+      const toFinal = this.computeVisibleStrokeSeqs(toCutoff);
+      const maxCutoff = Math.max(fromCutoff, toCutoff);
+      const suppressed = new Set<number>();
+      for (const action of this.actions) {
+        if (action.seq > maxCutoff) break;
+        if (
+          action.kind === 0 &&
+          !fromFinal.has(action.seq) &&
+          !toFinal.has(action.seq)
+        ) {
+          suppressed.add(action.seq);
+        }
+      }
+      suppressedSeqs = suppressed;
+    }
     const anim: AnimationState = {
       startTime: performance.now(),
       duration,
@@ -1334,6 +1902,7 @@ export class GameView {
       toCam,
       fromCutoff,
       toCutoff,
+      suppressedSeqs,
       rafId: 0,
     };
     this.animation = anim;
@@ -1355,14 +1924,14 @@ export class GameView {
           Math.pow(anim.toCam.zoom / anim.fromCam.zoom, e),
       };
       this.engine.setCamera(cam);
-      this.engine.setStrokes(this.computeVisibleStrokes(cut));
+      this.engine.setStrokes(this.computeVisibleStrokes(cut, anim.suppressedSeqs));
       this.renderedCutoff = cut;
       if (p < 1) {
         anim.rafId = requestAnimationFrame(tick);
       } else {
         this.animation = null;
         this.engine.setCamera(anim.toCam);
-        this.engine.setStrokes(this.computeVisibleStrokes(anim.toCutoff));
+        this.engine.setStrokes(this.computeVisibleStrokes(anim.toCutoff, anim.suppressedSeqs));
         this.renderedCutoff = anim.toCutoff;
         this.updateUI();
       }
@@ -1402,34 +1971,106 @@ export class GameView {
   // ---------------------------------------------------------------- keyboard
 
   private onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      if (this.presenceOpen) {
+        this.closePresencePopover();
+        e.preventDefault();
+        return;
+      }
+    }
     if (isEditableTarget(e.target)) return;
     if (this.settings.isOpen()) return;
     if (!this.meta) return;
-    const mod = e.ctrlKey || e.metaKey;
-    if (!mod) {
-      if (
-        (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
-        !this.cameraMode &&
-        !this.mosaic.isOpen()
-      ) {
-        e.preventDefault();
-        this.jumpToFrame(
-          this.viewingFrameIndex + (e.key === 'ArrowLeft' ? -1 : 1),
-          true,
-        );
+    const binding = eventToBinding(e);
+    if (!binding) return;
+    let action: ShortcutAction | null = null;
+    for (const [id, value] of Object.entries(this.shortcuts) as Array<[ShortcutAction, string]>) {
+      if (value === binding) {
+        action = id;
+        break;
       }
-      return;
     }
-    const key = e.key.toLowerCase();
-    if (key === 'z') {
-      if (this.mosaic.isOpen()) return;
-      e.preventDefault();
-      if (e.shiftKey) void this.performRedo();
-      else void this.performUndo();
-    } else if (key === 'y') {
-      if (this.mosaic.isOpen()) return;
-      e.preventDefault();
-      void this.performRedo();
+    if (!action) return;
+    const drawingContext = this.canDrawCanvasNow() && !this.mosaic.isOpen();
+    switch (action) {
+      case 'select':
+        if (drawingContext) {
+          e.preventDefault();
+          this.toolbar.setMode('select');
+        }
+        break;
+      case 'pen':
+        if (drawingContext) {
+          e.preventDefault();
+          this.toolbar.setMode('pen');
+        }
+        break;
+      case 'eraser':
+        if (drawingContext) {
+          e.preventDefault();
+          this.toolbar.setMode('eraser');
+        }
+        break;
+      case 'eyedropper':
+        if (drawingContext) {
+          e.preventDefault();
+          this.toolbar.setMode('picker');
+        }
+        break;
+      case 'color':
+        if (drawingContext) {
+          e.preventDefault();
+          this.toolbar.toggleColorPalette();
+        }
+        break;
+      case 'size':
+        if (drawingContext) {
+          e.preventDefault();
+          this.toolbar.toggleSizePalette();
+        }
+        break;
+      case 'undo':
+        if (!this.mosaic.isOpen() && this.canUndoNow()) {
+          e.preventDefault();
+          void this.performUndo();
+        }
+        break;
+      case 'redo':
+        if (!this.mosaic.isOpen() && this.canRedoNow()) {
+          e.preventDefault();
+          void this.performRedo();
+        }
+        break;
+      case 'finish':
+        if (!this.cameraMode && this.canFinishNow()) {
+          e.preventDefault();
+          this.enterCameraMode();
+        }
+        break;
+      case 'prev':
+        if (!this.cameraMode && !this.mosaic.isOpen()) {
+          e.preventDefault();
+          this.jumpToFrame(this.viewingFrameIndex - 1, true);
+        }
+        break;
+      case 'next':
+        if (!this.cameraMode && !this.mosaic.isOpen()) {
+          e.preventDefault();
+          this.jumpToFrame(this.viewingFrameIndex + 1, true);
+        }
+        break;
+      case 'mural':
+        if (!this.cameraMode) {
+          e.preventDefault();
+          this.toggleMural();
+        }
+        break;
+      case 'settings':
+        if (!this.cameraMode && !this.mosaic.isOpen()) {
+          e.preventDefault();
+          this.openSettings();
+        }
+        break;
     }
   };
 }

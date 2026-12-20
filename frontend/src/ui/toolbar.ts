@@ -1,6 +1,6 @@
 import type { RGBA, ToolState } from '../types';
 import { makeIconButton, makeLabeledButton } from './icons';
-import { el, hexToRgba, rgbaToHex } from './utils';
+import { el, hexToRgba, rgbaCss, rgbaToHex, rgbaToHex8 } from './utils';
 
 export interface ToolbarState {
   cameraMode: boolean;
@@ -41,35 +41,156 @@ const PALETTE: Array<{ hex: string; name: string }> = [
 ];
 
 const SIZE_PRESETS = [3, 5, 8, 12, 18, 24];
-const SIZE_MIN = 1;
-const SIZE_MAX = 64;
-const RECENT_KEY = 'house-draw.recent-colors';
-const RECENT_LIMIT = 10;
-const PALETTE_HEX = new Set(PALETTE.map((entry) => entry.hex.toLowerCase()));
+const SIZE_MIN = 0.1;
+const SIZE_MAX = 6553.5;
+const CUSTOM_KEY = 'house-draw.custom-colors';
+const LEGACY_RECENT_KEY = 'house-draw.recent-colors';
+const CUSTOM_LIMIT = 14;
+const PALETTE_RGB = new Set(PALETTE.map((entry) => entry.hex.toLowerCase()));
 
-function displaySizePx(size: number): number {
-  return Math.max(3, Math.min(24, size));
+interface HsvColor {
+  h: number;
+  s: number;
+  v: number;
+}
+
+function clampByte(n: number): number {
+  return Math.max(0, Math.min(255, Math.round(n)));
 }
 
 function clampSize(size: number): number {
-  return Math.max(SIZE_MIN, Math.min(SIZE_MAX, Math.round(size)));
+  if (!Number.isFinite(size) || size <= 0) return SIZE_MIN;
+  return Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(size * 10) / 10));
 }
 
-function loadRecentColors(): string[] {
-  try {
-    const raw = localStorage.getItem(RECENT_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter((value): value is string => typeof value === 'string')
-      .map((value) => value.toLowerCase())
-      .filter((value) => /^#[0-9a-f]{6}$/.test(value))
-      .filter((value) => !PALETTE_HEX.has(value))
-      .slice(0, RECENT_LIMIT);
-  } catch {
-    return [];
+function formatSize(size: number): string {
+  return String(Math.round(size * 10) / 10);
+}
+
+function displaySizePx(size: number): number {
+  // Presets and the compact toolbar gauge stay readable for arbitrarily large
+  // stroke sizes by using a gentle log curve above the preset range.
+  if (size <= 24) return Math.max(3, size);
+  return Math.min(24, 3 + Math.log2(size / 24) * 3.4);
+}
+
+function rgbToHsv(r: number, g: number, b: number): HsvColor {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  let h = 0;
+  if (d > 0) {
+    if (max === rn) h = ((gn - bn) / d) % 6;
+    else if (max === gn) h = (bn - rn) / d + 2;
+    else h = (rn - gn) / d + 4;
+    h *= 60;
+    if (h < 0) h += 360;
   }
+  return { h, s: max === 0 ? 0 : d / max, v: max };
+}
+
+function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
+  const hue = ((h % 360) + 360) % 360;
+  const c = v * s;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = v - c;
+  let rp = 0;
+  let gp = 0;
+  let bp = 0;
+  if (hue < 60) {
+    rp = c;
+    gp = x;
+  } else if (hue < 120) {
+    rp = x;
+    gp = c;
+  } else if (hue < 180) {
+    gp = c;
+    bp = x;
+  } else if (hue < 240) {
+    gp = x;
+    bp = c;
+  } else if (hue < 300) {
+    rp = x;
+    bp = c;
+  } else {
+    rp = c;
+    bp = x;
+  }
+  return [
+    clampByte((rp + m) * 255),
+    clampByte((gp + m) * 255),
+    clampByte((bp + m) * 255),
+  ];
+}
+
+function parseStoredColor(value: unknown): RGBA | null {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim().toLowerCase();
+  if (!/^#?[0-9a-f]{6}([0-9a-f]{2})?$/.test(raw)) return null;
+  return hexToRgba(raw.startsWith('#') ? raw : `#${raw}`);
+}
+
+function normalizeHexInput(raw: string): RGBA | null {
+  let value = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(value)) {
+    value = value
+      .split('')
+      .map((c) => c + c)
+      .join('');
+  }
+  if (!/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(value)) return null;
+  return hexToRgba(`#${value}`);
+}
+
+function isPaletteOpaque(color: RGBA): boolean {
+  return color[3] >= 255 && PALETTE_RGB.has(rgbaToHex(color).toLowerCase());
+}
+
+function applySwatchStyle(node: HTMLElement, color: RGBA): void {
+  node.style.setProperty('--swatch-color', rgbaCss(color));
+  node.dataset.hex = rgbaToHex8(color);
+  node.title = color[3] < 255 ? `${rgbaToHex(color)} (${Math.round((color[3] / 255) * 100)}%)` : rgbaToHex(color);
+}
+
+function loadCustomColors(): RGBA[] {
+  let values: unknown[] = [];
+  try {
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(CUSTOM_KEY);
+    } catch {
+      raw = null;
+    }
+    if (!raw) {
+      try {
+        raw = localStorage.getItem(LEGACY_RECENT_KEY);
+      } catch {
+        raw = null;
+      }
+    }
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) values = parsed;
+    }
+  } catch {
+    values = [];
+  }
+  const out: RGBA[] = [];
+  const seen = new Set<string>();
+  for (const value of values) {
+    const parsed = parseStoredColor(value);
+    if (!parsed) continue;
+    if (isPaletteOpaque(parsed)) continue;
+    const key = rgbaToHex8(parsed);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(parsed);
+    if (out.length >= CUSTOM_LIMIT) break;
+  }
+  return out;
 }
 
 export class Toolbar {
@@ -85,21 +206,21 @@ export class Toolbar {
   private warning: HTMLDivElement;
   private colorPopover: HTMLDivElement;
   private sizePopover: HTMLDivElement;
+  private colorPickerPopover!: HTMLDivElement;
 
+  private selectBtn: HTMLButtonElement;
   private penBtn: HTMLButtonElement;
-  private dynamicPenBtn: HTMLButtonElement;
   private eraserBtn: HTMLButtonElement;
   private eyedropperBtn: HTMLButtonElement;
   private colorBtn: HTMLButtonElement;
   private colorDot: HTMLSpanElement;
-  private customColorInput: HTMLInputElement;
-  private recentSection: HTMLDivElement;
-  private recentList: HTMLDivElement;
-  private recentColors: string[] = [];
+  private customList: HTMLDivElement;
+  private customEmpty: HTMLDivElement;
+  private customColors: RGBA[] = [];
+  private colorAddBtn: HTMLButtonElement;
   private sizeBtn: HTMLButtonElement;
   private sizeDot: HTMLSpanElement;
-  private sizeCurrentLabel: HTMLSpanElement;
-  private sizeCustomInput: HTMLInputElement;
+  private sizeCurrentInput: HTMLInputElement;
   private undoBtn: HTMLButtonElement;
   private redoBtn: HTMLButtonElement;
   private finishBtn: HTMLButtonElement;
@@ -108,6 +229,19 @@ export class Toolbar {
   private backBtn: HTMLButtonElement;
   private swatches: Array<{ hex: string; button: HTMLButtonElement }> = [];
   private sizeOptions: Array<{ value: number; button: HTMLButtonElement }> = [];
+
+  // Custom color picker state.
+  private pickerDraft: RGBA = [35, 35, 40, 255];
+  private pickerHsv: HsvColor = { h: 240, s: 0.1, v: 0.15 };
+  private pickerAlpha = 255;
+  private pickerSv!: HTMLDivElement;
+  private pickerSvThumb!: HTMLSpanElement;
+  private pickerHue!: HTMLInputElement;
+  private pickerAlphaInput!: HTMLInputElement;
+  private pickerAlphaLabel!: HTMLSpanElement;
+  private pickerPreview!: HTMLSpanElement;
+  private pickerHexInput!: HTMLInputElement;
+  private pickerDragging = false;
 
   constructor(
     root: HTMLElement,
@@ -118,7 +252,7 @@ export class Toolbar {
     this.root = root;
     this.callbacks = callbacks;
     this.tool = { ...initialTool, color: [...initialTool.color] as ToolState['color'] };
-    this.recentColors = loadRecentColors();
+    this.customColors = loadCustomColors();
 
     this.toolbar = el('div', 'toolbar');
     this.root.appendChild(this.toolbar);
@@ -126,21 +260,18 @@ export class Toolbar {
     this.drawingGroup = el('div', 'toolbar-group drawing-tools');
     this.toolbar.appendChild(this.drawingGroup);
 
-    this.penBtn = makeIconButton('pen', 'Pen');
+    this.selectBtn = makeIconButton('cursor', 'Select (V)');
+    this.drawingGroup.appendChild(this.selectBtn);
+
+    this.penBtn = makeIconButton('pen', 'Pen (B)');
     this.drawingGroup.appendChild(this.penBtn);
 
-    this.dynamicPenBtn = makeIconButton(
-      'pen-dynamic',
-      'Dynamic pen (faster movement = thicker stroke)',
-    );
-    this.drawingGroup.appendChild(this.dynamicPenBtn);
-
-    this.eraserBtn = makeIconButton('eraser', 'Eraser');
+    this.eraserBtn = makeIconButton('eraser', 'Eraser (E)');
     this.drawingGroup.appendChild(this.eraserBtn);
 
     this.eyedropperBtn = makeIconButton(
       'eyedropper',
-      'Pick a color from the canvas',
+      'Eyedropper (I) — middle-click picks too',
     );
     this.drawingGroup.appendChild(this.eyedropperBtn);
 
@@ -163,10 +294,10 @@ export class Toolbar {
     const sep1 = el('span', 'toolbar-sep');
     this.drawingGroup.appendChild(sep1);
 
-    this.undoBtn = makeIconButton('undo', 'Undo (Ctrl+Z)');
+    this.undoBtn = makeIconButton('undo', 'Undo');
     this.drawingGroup.appendChild(this.undoBtn);
 
-    this.redoBtn = makeIconButton('redo', 'Redo (Ctrl+Y)');
+    this.redoBtn = makeIconButton('redo', 'Redo');
     this.drawingGroup.appendChild(this.redoBtn);
 
     // The trailing separator/actions are hidden together when no frame action
@@ -213,62 +344,84 @@ export class Toolbar {
     );
     this.cameraGroup.appendChild(this.takePictureBtn);
 
-    // Color palette popover.
+    // Color palette popover: two sections — default palette and custom colors.
     this.colorPopover = el('div', 'toolbar-popover color-popover');
     this.colorPopover.style.display = 'none';
+    const paletteLabel = el('div', 'color-section-label', 'Palette');
+    this.colorPopover.appendChild(paletteLabel);
     const swatchGrid = el('div', 'color-swatches');
     for (const entry of PALETTE) {
       const swatch = el('button', 'color-swatch');
       swatch.type = 'button';
-      swatch.title = entry.name;
       swatch.setAttribute('aria-label', entry.name);
-      swatch.style.backgroundColor = entry.hex;
-      swatch.addEventListener('click', () => this.setColor(hexToRgba(entry.hex)));
+      const rgba = hexToRgba(entry.hex);
+      applySwatchStyle(swatch, rgba);
+      swatch.title = entry.name;
+      swatch.addEventListener('click', () => this.setColor(rgba));
       this.swatches.push({ hex: entry.hex, button: swatch });
       swatchGrid.appendChild(swatch);
     }
     this.colorPopover.appendChild(swatchGrid);
 
-    this.recentSection = el('div', 'color-recent-section');
-    this.recentSection.style.display = 'none';
-    this.recentSection.appendChild(el('div', 'color-recent-title', 'Recent'));
-    this.recentList = el('div', 'color-swatches color-recent-list');
-    this.recentSection.appendChild(this.recentList);
-    this.colorPopover.appendChild(this.recentSection);
-    this.renderRecentColors();
-
-    const customRow = el('div', 'color-custom-row');
-    const customBtn = makeIconButton(
-      'droplet',
-      'Choose a custom color',
+    const customHead = el('div', 'color-section-head');
+    customHead.appendChild(el('span', 'color-section-label', 'Custom'));
+    this.colorAddBtn = makeIconButton(
+      'plus',
+      'Add a custom color',
       16,
-      'tool-btn icon-only small',
+      'tool-btn icon-only small color-add-btn',
     );
-    this.customColorInput = el('input', 'custom-color-input');
-    this.customColorInput.type = 'color';
-    this.customColorInput.value = rgbaToHex(this.tool.color);
-    this.customColorInput.addEventListener('input', () => {
-      this.setColor(hexToRgba(this.customColorInput.value));
-    });
-    this.customColorInput.addEventListener('change', () => {
-      this.setColor(hexToRgba(this.customColorInput.value));
-    });
-    customBtn.addEventListener('click', () => this.openCustomColorPicker());
-    const customLabel = el('span', 'muted-text color-custom-label', 'Custom');
-    customLabel.addEventListener('click', () => this.openCustomColorPicker());
-    customRow.appendChild(customBtn);
-    customRow.appendChild(customLabel);
-    customRow.appendChild(this.customColorInput);
-    this.colorPopover.appendChild(customRow);
+    this.colorAddBtn.addEventListener('click', () => this.openCustomPicker());
+    customHead.appendChild(this.colorAddBtn);
+    this.colorPopover.appendChild(customHead);
+
+    this.customList = el('div', 'color-swatches color-custom-list');
+    this.colorPopover.appendChild(this.customList);
+    this.customEmpty = el('div', 'color-custom-empty', 'No custom colors yet');
+    this.colorPopover.appendChild(this.customEmpty);
+    this.renderCustomColors();
     this.root.appendChild(this.colorPopover);
 
-    // Stroke size popover.
+    this.buildColorPicker();
+
+    // Stroke size popover: the current size itself is the only editable number.
     this.sizePopover = el('div', 'toolbar-popover size-popover');
     this.sizePopover.style.display = 'none';
     const sizeHead = el('div', 'size-popover-head');
     sizeHead.appendChild(el('span', 'size-popover-title', 'Stroke size'));
-    this.sizeCurrentLabel = el('span', 'size-current', String(this.tool.size));
-    sizeHead.appendChild(this.sizeCurrentLabel);
+    this.sizeCurrentInput = el('input', 'size-current-input');
+    this.sizeCurrentInput.type = 'text';
+    this.sizeCurrentInput.inputMode = 'decimal';
+    this.sizeCurrentInput.value = formatSize(this.tool.size);
+    this.sizeCurrentInput.setAttribute('aria-label', 'Stroke size');
+    this.sizeCurrentInput.title = 'Type a stroke size and press Enter';
+    this.sizeCurrentInput.addEventListener('input', () => {
+      const parsed = Number(this.sizeCurrentInput.value.replace(',', '.'));
+      if (!Number.isFinite(parsed) || parsed <= 0) return;
+      this.applySize(parsed, true);
+    });
+    this.sizeCurrentInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const parsed = Number(this.sizeCurrentInput.value.replace(',', '.'));
+        if (Number.isFinite(parsed) && parsed > 0) this.setSize(parsed);
+        else this.sizeCurrentInput.value = formatSize(this.tool.size);
+        this.closeSizePalette();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        this.sizeCurrentInput.value = formatSize(this.tool.size);
+        this.closeSizePalette();
+      }
+    });
+    this.sizeCurrentInput.addEventListener('blur', () => {
+      const parsed = Number(this.sizeCurrentInput.value.replace(',', '.'));
+      if (Number.isFinite(parsed) && parsed > 0) {
+        this.applySize(parsed, false);
+      } else {
+        this.sizeCurrentInput.value = formatSize(this.tool.size);
+      }
+    });
+    sizeHead.appendChild(this.sizeCurrentInput);
     this.sizePopover.appendChild(sizeHead);
 
     const sizeOptionsEl = el('div', 'size-options');
@@ -288,32 +441,6 @@ export class Toolbar {
       sizeOptionsEl.appendChild(option);
     }
     this.sizePopover.appendChild(sizeOptionsEl);
-
-    const customSizeForm = el('form', 'size-custom-form');
-    customSizeForm.appendChild(el('span', 'muted-text', 'Custom'));
-    this.sizeCustomInput = el('input', 'text-input size-custom-input');
-    this.sizeCustomInput.type = 'number';
-    this.sizeCustomInput.min = String(SIZE_MIN);
-    this.sizeCustomInput.max = String(SIZE_MAX);
-    this.sizeCustomInput.step = '1';
-    this.sizeCustomInput.value = String(this.tool.size);
-    this.sizeCustomInput.title = `Custom stroke size (${SIZE_MIN}–${SIZE_MAX})`;
-    customSizeForm.appendChild(this.sizeCustomInput);
-    const applySizeBtn = makeIconButton(
-      'check',
-      'Set custom stroke size',
-      16,
-      'tool-btn icon-only small',
-    );
-    applySizeBtn.type = 'submit';
-    customSizeForm.appendChild(applySizeBtn);
-    customSizeForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const value = Number(this.sizeCustomInput.value);
-      if (!Number.isFinite(value)) return;
-      this.setSize(clampSize(value));
-    });
-    this.sizePopover.appendChild(customSizeForm);
     this.root.appendChild(this.sizePopover);
 
     // Viewfinder overlay.
@@ -347,7 +474,8 @@ export class Toolbar {
   private onDocumentPointerDown = (e: PointerEvent) => {
     if (
       this.colorPopover.style.display === 'none' &&
-      this.sizePopover.style.display === 'none'
+      this.sizePopover.style.display === 'none' &&
+      this.colorPickerPopover.style.display === 'none'
     ) {
       return;
     }
@@ -356,42 +484,202 @@ export class Toolbar {
     const inside =
       this.colorPopover.contains(target) ||
       this.sizePopover.contains(target) ||
+      this.colorPickerPopover.contains(target) ||
       this.colorBtn.contains(target) ||
       this.sizeBtn.contains(target);
     if (!inside) this.closePopovers();
   };
 
+  private buildColorPicker(): void {
+    this.colorPickerPopover = el('div', 'toolbar-popover color-picker-popover');
+    this.colorPickerPopover.style.display = 'none';
+
+    const head = el('div', 'color-picker-head');
+    head.appendChild(el('span', 'color-picker-title', 'Custom color'));
+    const closeBtn = makeIconButton('close', 'Close', 16, 'icon-btn');
+    closeBtn.addEventListener('click', () => this.closeColorPicker());
+    head.appendChild(closeBtn);
+    this.colorPickerPopover.appendChild(head);
+
+    this.pickerSv = el('div', 'cp-sv');
+    const satLayer = el('div', 'cp-sv-white');
+    const valLayer = el('div', 'cp-sv-black');
+    this.pickerSvThumb = el('span', 'cp-sv-thumb');
+    this.pickerSv.appendChild(satLayer);
+    this.pickerSv.appendChild(valLayer);
+    this.pickerSv.appendChild(this.pickerSvThumb);
+    this.pickerSv.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      this.pickerDragging = true;
+      try {
+        this.pickerSv.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      this.updatePickerFromSvEvent(e);
+    });
+    this.pickerSv.addEventListener('pointermove', (e) => {
+      if (this.pickerDragging) this.updatePickerFromSvEvent(e);
+    });
+    this.pickerSv.addEventListener('pointerup', (e) => {
+      this.pickerDragging = false;
+      try {
+        this.pickerSv.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+    });
+    this.pickerSv.addEventListener('pointercancel', () => {
+      this.pickerDragging = false;
+    });
+    this.colorPickerPopover.appendChild(this.pickerSv);
+
+    const sliders = el('div', 'cp-sliders');
+    const hueRow = el('label', 'cp-slider-row');
+    hueRow.appendChild(el('span', 'cp-slider-label', 'Hue'));
+    this.pickerHue = el('input', 'cp-range cp-hue');
+    this.pickerHue.type = 'range';
+    this.pickerHue.min = '0';
+    this.pickerHue.max = '360';
+    this.pickerHue.step = '1';
+    this.pickerHue.addEventListener('input', () => {
+      this.pickerHsv.h = Number(this.pickerHue.value);
+      const [r, g, b] = hsvToRgb(
+        this.pickerHsv.h,
+        this.pickerHsv.s,
+        this.pickerHsv.v,
+      );
+      this.setPickerDraft([r, g, b, this.pickerAlpha], false);
+    });
+    hueRow.appendChild(this.pickerHue);
+    sliders.appendChild(hueRow);
+
+    const alphaRow = el('label', 'cp-slider-row');
+    alphaRow.appendChild(el('span', 'cp-slider-label', 'Opacity'));
+    this.pickerAlphaInput = el('input', 'cp-range cp-alpha');
+    this.pickerAlphaInput.type = 'range';
+    this.pickerAlphaInput.min = '0';
+    this.pickerAlphaInput.max = '100';
+    this.pickerAlphaInput.step = '1';
+    this.pickerAlphaInput.addEventListener('input', () => {
+      this.pickerAlpha = Math.round((Number(this.pickerAlphaInput.value) / 100) * 255);
+      const [r, g, b] = this.pickerDraft;
+      this.setPickerDraft([r, g, b, this.pickerAlpha], false);
+    });
+    alphaRow.appendChild(this.pickerAlphaInput);
+    this.pickerAlphaLabel = el('span', 'cp-alpha-label', '100%');
+    alphaRow.appendChild(this.pickerAlphaLabel);
+    sliders.appendChild(alphaRow);
+    this.colorPickerPopover.appendChild(sliders);
+
+    const bottom = el('div', 'cp-bottom');
+    this.pickerPreview = el('span', 'cp-preview');
+    bottom.appendChild(this.pickerPreview);
+    this.pickerHexInput = el('input', 'text-input cp-hex');
+    this.pickerHexInput.type = 'text';
+    this.pickerHexInput.maxLength = 9;
+    this.pickerHexInput.spellcheck = false;
+    this.pickerHexInput.setAttribute('aria-label', 'Hex color');
+    this.pickerHexInput.addEventListener('input', () => {
+      const parsed = normalizeHexInput(this.pickerHexInput.value);
+      if (!parsed) return;
+      this.setPickerDraft(parsed, true);
+    });
+    this.pickerHexInput.addEventListener('blur', () => {
+      this.pickerHexInput.value = rgbaToHex(this.pickerDraft);
+    });
+    this.pickerHexInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.addPickerColor();
+      }
+    });
+    bottom.appendChild(this.pickerHexInput);
+    const addBtn = el('button', 'tool-btn primary cp-add-btn', 'Add');
+    addBtn.type = 'button';
+    addBtn.addEventListener('click', () => this.addPickerColor());
+    bottom.appendChild(addBtn);
+    this.colorPickerPopover.appendChild(bottom);
+    this.root.appendChild(this.colorPickerPopover);
+  }
+
+  private updatePickerFromSvEvent(e: PointerEvent): void {
+    const rect = this.pickerSv.getBoundingClientRect();
+    const s = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const v = 1 - Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    this.pickerHsv.s = s;
+    this.pickerHsv.v = v;
+    const [r, g, b] = hsvToRgb(this.pickerHsv.h, s, v);
+    this.setPickerDraft([r, g, b, this.pickerAlpha], false);
+  }
+
+  private setPickerDraft(color: RGBA, syncHsvFromRgb: boolean): void {
+    this.pickerDraft = [clampByte(color[0]), clampByte(color[1]), clampByte(color[2]), clampByte(color[3])];
+    this.pickerAlpha = this.pickerDraft[3];
+    if (syncHsvFromRgb) {
+      this.pickerHsv = rgbToHsv(
+        this.pickerDraft[0],
+        this.pickerDraft[1],
+        this.pickerDraft[2],
+      );
+    }
+    this.tool.color = [...this.pickerDraft] as RGBA;
+    this.syncColorPickerUi();
+    this.syncToolUI();
+    this.callbacks.onToolChange(this.getTool());
+  }
+
+  private syncColorPickerUi(): void {
+    if (!this.pickerPreview) return;
+    const { h, s, v } = this.pickerHsv;
+    this.pickerSv.style.setProperty('--cp-hue', `hsl(${h}, 100%, 50%)`);
+    this.pickerSvThumb.style.left = `${s * 100}%`;
+    this.pickerSvThumb.style.top = `${(1 - v) * 100}%`;
+    this.pickerSvThumb.style.backgroundColor = rgbaToHex(this.pickerDraft);
+    this.pickerHue.value = String(Math.round(h));
+    this.pickerAlphaInput.value = String(Math.round((this.pickerAlpha / 255) * 100));
+    const [pr, pg, pb] = this.pickerDraft;
+    this.pickerAlphaInput.style.backgroundImage = `linear-gradient(to right, rgba(${pr}, ${pg}, ${pb}, 0), rgb(${pr}, ${pg}, ${pb})), repeating-conic-gradient(#e8e5dd 0% 25%, #ffffff 0% 50%)`;
+    this.pickerAlphaInput.style.backgroundSize = '100% 100%, 8px 8px';
+    this.pickerAlphaLabel.textContent = `${Math.round((this.pickerAlpha / 255) * 100)}%`;
+    this.pickerPreview.style.setProperty('--swatch-color', rgbaCss(this.pickerDraft));
+    if (document.activeElement !== this.pickerHexInput) {
+      this.pickerHexInput.value = rgbaToHex(this.pickerDraft);
+    }
+  }
+
+  private openCustomPicker(): void {
+    this.closePalette();
+    this.closeSizePalette();
+    this.pickerDraft = [...this.tool.color] as RGBA;
+    this.pickerAlpha = this.pickerDraft[3];
+    this.pickerHsv = rgbToHsv(
+      this.pickerDraft[0],
+      this.pickerDraft[1],
+      this.pickerDraft[2],
+    );
+    this.pickerHexInput.value = rgbaToHex(this.pickerDraft);
+    this.colorPickerPopover.style.display = '';
+    this.colorAddBtn.classList.remove('active');
+    this.syncColorPickerUi();
+  }
+
+  private closeColorPicker(): void {
+    this.colorPickerPopover.style.display = 'none';
+  }
+
+  private addPickerColor(): void {
+    this.setColor([...this.pickerDraft] as RGBA);
+    this.closeColorPicker();
+  }
+
   private bindEvents(): void {
-    this.penBtn.addEventListener('click', () => {
-      this.tool.mode = 'pen';
-      this.tool.penType = 0;
-      this.syncToolUI();
-      this.callbacks.onToolChange(this.getTool());
-    });
-    this.dynamicPenBtn.addEventListener('click', () => {
-      this.tool.mode = 'pen';
-      this.tool.penType = 1;
-      this.syncToolUI();
-      this.callbacks.onToolChange(this.getTool());
-    });
-    this.eraserBtn.addEventListener('click', () => {
-      this.tool.mode = 'eraser';
-      this.syncToolUI();
-      this.callbacks.onToolChange(this.getTool());
-    });
-    this.eyedropperBtn.addEventListener('click', () => {
-      this.tool.mode = 'picker';
-      this.syncToolUI();
-      this.callbacks.onToolChange(this.getTool());
-    });
-    this.colorBtn.addEventListener('click', () => {
-      if (this.colorPopover.style.display === 'none') this.openPalette();
-      else this.closePalette();
-    });
-    this.sizeBtn.addEventListener('click', () => {
-      if (this.sizePopover.style.display === 'none') this.openSizePalette();
-      else this.closeSizePalette();
-    });
+    this.selectBtn.addEventListener('click', () => this.setMode('select'));
+    this.penBtn.addEventListener('click', () => this.setMode('pen'));
+    this.eraserBtn.addEventListener('click', () => this.setMode('eraser'));
+    this.eyedropperBtn.addEventListener('click', () => this.setMode('picker'));
+    this.colorBtn.addEventListener('click', () => this.toggleColorPalette());
+    this.sizeBtn.addEventListener('click', () => this.toggleSizePalette());
     this.undoBtn.addEventListener('click', () => this.callbacks.onUndo());
     this.redoBtn.addEventListener('click', () => this.callbacks.onRedo());
     this.finishBtn.addEventListener('click', () => this.callbacks.onFinishDrawing());
@@ -400,22 +688,27 @@ export class Toolbar {
     this.backBtn.addEventListener('click', () => this.callbacks.onBackToDrawing());
   }
 
-  private openCustomColorPicker(): void {
-    if ('showPicker' in this.customColorInput) {
-      try {
-        this.customColorInput.showPicker();
-        return;
-      } catch {
-        // Fall back to click below when showPicker is unavailable.
-      }
-    }
-    this.customColorInput.click();
+  setMode(mode: ToolState['mode']): void {
+    this.tool.mode = mode;
+    if (mode === 'pen') this.tool.penType = 0;
+    this.syncToolUI();
+    this.callbacks.onToolChange(this.getTool());
+  }
+
+  toggleColorPalette(): void {
+    if (this.colorPopover.style.display === 'none') this.openPalette();
+    else this.closePalette();
+  }
+
+  toggleSizePalette(): void {
+    if (this.sizePopover.style.display === 'none') this.openSizePalette();
+    else this.closeSizePalette();
   }
 
   private openPalette(): void {
     this.closeSizePalette();
-    this.customColorInput.value = rgbaToHex(this.tool.color);
-    this.renderRecentColors();
+    this.closeColorPicker();
+    this.renderCustomColors();
     this.colorPopover.style.display = '';
     this.colorBtn.classList.add('active');
     this.syncSwatchSelection();
@@ -428,9 +721,15 @@ export class Toolbar {
 
   private openSizePalette(): void {
     this.closePalette();
+    this.closeColorPicker();
     this.sizePopover.style.display = '';
     this.sizeBtn.classList.add('active');
-    this.syncSizeSelection();
+    this.syncSizeUI();
+    window.setTimeout(() => {
+      if (this.sizePopover.style.display === 'none') return;
+      this.sizeCurrentInput.focus();
+      this.sizeCurrentInput.select();
+    }, 0);
   }
 
   private closeSizePalette(): void {
@@ -441,20 +740,26 @@ export class Toolbar {
   private closePopovers(): void {
     this.closePalette();
     this.closeSizePalette();
+    this.closeColorPicker();
   }
 
-  private setColor(color: ToolState['color']): void {
-    this.tool.color = color;
+  private setColor(color: RGBA): void {
+    this.tool.color = [...color] as RGBA;
     this.rememberColor(color);
     this.syncToolUI();
     this.callbacks.onToolChange(this.getTool());
     this.closePalette();
+    this.closeColorPicker();
+  }
+
+  private applySize(size: number, skipInput = false): void {
+    this.tool.size = clampSize(size);
+    this.syncToolUI(skipInput);
+    this.callbacks.onToolChange(this.getTool());
   }
 
   private setSize(size: number): void {
-    this.tool.size = clampSize(size);
-    this.syncToolUI();
-    this.callbacks.onToolChange(this.getTool());
+    this.applySize(size, true);
     this.closeSizePalette();
   }
 
@@ -463,6 +768,7 @@ export class Toolbar {
       ...tool,
       color: [...tool.color] as ToolState['color'],
       size: clampSize(tool.size),
+      penType: 0,
     };
     this.syncToolUI();
   }
@@ -481,87 +787,93 @@ export class Toolbar {
     };
   }
 
-  /** Add a non-palette color to the persistent recent-color strip. */
+  /** Add a non-palette color (including alpha) to the custom-color strip. */
   rememberColor(color: RGBA): void {
-    const hex = rgbaToHex(color).toLowerCase();
-    if (PALETTE_HEX.has(hex)) return;
-    if (this.recentColors[0] === hex) return;
-    this.recentColors = [
-      hex,
-      ...this.recentColors.filter((existing) => existing !== hex),
-    ].slice(0, RECENT_LIMIT);
-    try {
-      localStorage.setItem(RECENT_KEY, JSON.stringify(this.recentColors));
-    } catch {
-      // Storage is a convenience; colors still work for this session.
-    }
-    this.renderRecentColors();
+    const rgba: RGBA = [
+      clampByte(color[0]),
+      clampByte(color[1]),
+      clampByte(color[2]),
+      clampByte(color[3]),
+    ];
+    if (isPaletteOpaque(rgba)) return;
+    const hex = rgbaToHex8(rgba);
+    if (this.customColors[0] && rgbaToHex8(this.customColors[0]) === hex) return;
+    this.customColors = [
+      rgba,
+      ...this.customColors.filter((existing) => rgbaToHex8(existing) !== hex),
+    ].slice(0, CUSTOM_LIMIT);
+    this.persistCustomColors();
+    this.renderCustomColors();
     this.syncSwatchSelection();
   }
 
-  private renderRecentColors(): void {
-    this.recentList.innerHTML = '';
-    if (this.recentColors.length === 0) {
-      this.recentSection.style.display = 'none';
-      return;
+  private persistCustomColors(): void {
+    try {
+      localStorage.setItem(
+        CUSTOM_KEY,
+        JSON.stringify(this.customColors.map((color) => rgbaToHex8(color))),
+      );
+    } catch {
+      // Storage is a convenience; colors still work for this session.
     }
-    this.recentSection.style.display = '';
-    for (const hex of this.recentColors) {
-      const swatch = el('button', 'color-swatch recent-swatch');
+  }
+
+  private renderCustomColors(): void {
+    this.customList.innerHTML = '';
+    this.customEmpty.style.display = this.customColors.length === 0 ? '' : 'none';
+    for (const color of this.customColors) {
+      const swatch = el('button', 'color-swatch custom-swatch');
       swatch.type = 'button';
-      swatch.title = `Recent custom color ${hex}`;
-      swatch.setAttribute('aria-label', `Recent custom color ${hex}`);
-      swatch.style.backgroundColor = hex;
-      swatch.dataset.hex = hex;
-      swatch.addEventListener('click', () => this.setColor(hexToRgba(hex)));
-      this.recentList.appendChild(swatch);
+      applySwatchStyle(swatch, color);
+      swatch.setAttribute('aria-label', `Custom color ${rgbaToHex(color)}`);
+      swatch.addEventListener('click', () => this.setColor(color));
+      this.customList.appendChild(swatch);
     }
   }
 
   private syncSwatchSelection(): void {
-    const current = rgbaToHex(this.tool.color).toLowerCase();
+    const currentHex = rgbaToHex8(this.tool.color).toLowerCase();
     for (const swatch of this.swatches) {
-      swatch.button.classList.toggle('selected', swatch.hex.toLowerCase() === current);
+      const swatchHex = rgbaToHex8(hexToRgba(swatch.hex)).toLowerCase();
+      swatch.button.classList.toggle('selected', swatchHex === currentHex);
     }
     for (const swatch of Array.from(
-      this.recentList.querySelectorAll<HTMLButtonElement>('.recent-swatch'),
+      this.customList.querySelectorAll<HTMLButtonElement>('.custom-swatch'),
     )) {
-      swatch.classList.toggle('selected', swatch.dataset.hex === current);
+      swatch.classList.toggle('selected', (swatch.dataset.hex || '').toLowerCase() === currentHex);
     }
   }
 
-  private syncSizeSelection(): void {
-    this.sizeCurrentLabel.textContent = String(this.tool.size);
-    this.sizeCustomInput.value = String(this.tool.size);
+  private syncSizeUI(skipInput = false): void {
+    if (!skipInput && document.activeElement !== this.sizeCurrentInput) {
+      this.sizeCurrentInput.value = formatSize(this.tool.size);
+    }
     for (const option of this.sizeOptions) {
       option.button.classList.toggle('selected', option.value === this.tool.size);
     }
   }
 
-  private syncToolUI(): void {
-    this.penBtn.classList.toggle(
-      'active',
-      this.tool.mode === 'pen' && this.tool.penType === 0,
-    );
-    this.dynamicPenBtn.classList.toggle(
-      'active',
-      this.tool.mode === 'pen' && this.tool.penType === 1,
-    );
+  private syncToolUI(skipSizeInput = false): void {
+    this.selectBtn.classList.toggle('active', this.tool.mode === 'select');
+    this.penBtn.classList.toggle('active', this.tool.mode === 'pen');
     this.eraserBtn.classList.toggle('active', this.tool.mode === 'eraser');
     this.eyedropperBtn.classList.toggle('active', this.tool.mode === 'picker');
-    this.colorDot.style.backgroundColor = rgbaToHex(this.tool.color);
-    this.colorBtn.title = `Color ${rgbaToHex(this.tool.color)}`;
+
+    const color = this.tool.color;
+    this.colorDot.style.backgroundColor = rgbaCss(color);
+    const percent = Math.round((color[3] / 255) * 100);
+    this.colorBtn.title =
+      color[3] < 255
+        ? `Color ${rgbaToHex(color)} (${percent}% opacity)`
+        : `Color ${rgbaToHex(color)}`;
+    this.colorBtn.setAttribute('aria-label', this.colorBtn.title);
 
     const sizePx = displaySizePx(this.tool.size);
     this.sizeDot.style.width = `${sizePx}px`;
     this.sizeDot.style.height = `${sizePx}px`;
-    this.sizeBtn.title = `Stroke size: ${this.tool.size}`;
-    this.sizeBtn.setAttribute('aria-label', `Stroke size: ${this.tool.size}`);
-    this.sizeCustomInput.value = String(this.tool.size);
-    this.sizeCurrentLabel.textContent = String(this.tool.size);
-    for (const option of this.sizeOptions) {
-      option.button.classList.toggle('selected', option.value === this.tool.size);
-    }
+    this.sizeBtn.title = `Stroke size: ${formatSize(this.tool.size)}`;
+    this.sizeBtn.setAttribute('aria-label', `Stroke size: ${formatSize(this.tool.size)}`);
+    this.syncSizeUI(skipSizeInput);
     this.syncSwatchSelection();
   }
 
@@ -580,8 +892,8 @@ export class Toolbar {
     this.reopenBtn.disabled = state.disabled;
     this.trailingGroup.style.display =
       state.showFinish || state.canReopen ? '' : 'none';
+    this.selectBtn.disabled = state.disabled;
     this.penBtn.disabled = state.disabled;
-    this.dynamicPenBtn.disabled = state.disabled;
     this.eraserBtn.disabled = state.disabled;
     this.eyedropperBtn.disabled = state.disabled;
     this.colorBtn.disabled = state.disabled;

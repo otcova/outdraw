@@ -1,12 +1,17 @@
 import { ApiClient, ApiError } from '../api';
-import type { FrameInfo, GameMeta, Me } from '../types';
-import { iconMarkup, makeIconButton } from './icons';
-import { copyText, el, formatRelativeTime, playerUrl } from './utils';
+import type { GameMeta, Me, MemberInfo } from '../types';
+import { makeIconButton } from './icons';
+import {
+  buildShortcutEditor,
+  type ShortcutEditorResult,
+} from './shortcuts';
+import { copyText, el, playerUrl } from './utils';
 
 export interface SettingsCallbacks {
   refreshMeta(): Promise<GameMeta | null>;
   onDeleted(): void;
   onTitleUpdated?(title: string): void;
+  onShortcutsChanged?(): void;
 }
 
 interface Notice {
@@ -20,16 +25,10 @@ function errorMessage(err: unknown): string {
   return 'Something went wrong';
 }
 
-function formatClock(tsSeconds: number): string {
-  return new Date(tsSeconds * 1000).toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 export class SettingsModal {
   private overlay: HTMLDivElement;
   private body: HTMLDivElement;
+  private transferOverlay: HTMLDivElement;
   private api: ApiClient;
   private callbacks: SettingsCallbacks;
   private gameId = 0;
@@ -39,8 +38,15 @@ export class SettingsModal {
   private notice: Notice | null = null;
   private pendingCreate: { username: string; role: 'painter' | 'spectator' } | null = null;
   private createdInviteLink: string | null = null;
-  private drawingExpanded = false;
-  private transferOpen = false;
+  private shortcutEditor: ShortcutEditorResult | null = null;
+  private onWindowKey = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    if (this.transferOverlay.style.display !== 'none') {
+      this.closeTransferModal();
+    } else if (this.openFlag) {
+      this.close();
+    }
+  };
 
   constructor(root: HTMLElement, api: ApiClient, callbacks: SettingsCallbacks) {
     this.api = api;
@@ -51,12 +57,7 @@ export class SettingsModal {
     const card = el('div', 'modal-card');
     const head = el('div', 'modal-head');
     head.appendChild(el('h2', 'modal-title', 'Game Settings'));
-    const closeBtn = makeIconButton(
-      'close',
-      'Close',
-      18,
-      'icon-btn',
-    );
+    const closeBtn = makeIconButton('close', 'Close', 18, 'icon-btn');
     closeBtn.addEventListener('click', () => this.close());
     head.appendChild(closeBtn);
     card.appendChild(head);
@@ -67,10 +68,16 @@ export class SettingsModal {
     this.overlay.addEventListener('click', (e) => {
       if (e.target === this.overlay) this.close();
     });
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.openFlag) this.close();
+
+    this.transferOverlay = el('div', 'modal-overlay');
+    this.transferOverlay.style.display = 'none';
+    this.transferOverlay.addEventListener('click', (e) => {
+      if (e.target === this.transferOverlay) this.closeTransferModal();
     });
+
+    window.addEventListener('keydown', this.onWindowKey);
     root.appendChild(this.overlay);
+    root.appendChild(this.transferOverlay);
   }
 
   open(gameId: number, meta: GameMeta, me: Me): void {
@@ -81,19 +88,27 @@ export class SettingsModal {
     this.notice = null;
     this.pendingCreate = null;
     this.createdInviteLink = null;
-    this.drawingExpanded = false;
-    this.transferOpen = false;
     this.overlay.style.display = '';
     this.render();
   }
 
   close(): void {
     this.openFlag = false;
+    this.closeTransferModal();
+    this.shortcutEditor?.destroy();
+    this.shortcutEditor = null;
     this.overlay.style.display = 'none';
   }
 
   isOpen(): boolean {
     return this.openFlag;
+  }
+
+  destroy(): void {
+    this.close();
+    window.removeEventListener('keydown', this.onWindowKey);
+    this.overlay.remove();
+    this.transferOverlay.remove();
   }
 
   private async refresh(): Promise<void> {
@@ -107,15 +122,17 @@ export class SettingsModal {
     const me = this.me;
     if (!meta || !me) return;
     const canHost = meta.is_host || me.is_root;
-    const openFrame = meta.frames.find((f) => f.is_open);
+    this.shortcutEditor?.destroy();
+    this.shortcutEditor = null;
     this.body.innerHTML = '';
 
     if (this.notice) {
-      const noticeEl = el('div', `notice notice-${this.notice.tone}`, this.notice.text);
-      this.body.appendChild(noticeEl);
+      this.body.appendChild(
+        el('div', `notice notice-${this.notice.tone}`, this.notice.text),
+      );
     }
 
-    // Title section.
+    // Game title.
     const titleSec = el('section', 'modal-section');
     titleSec.appendChild(el('h3', 'section-title', 'Game Title'));
     if (canHost) {
@@ -139,11 +156,11 @@ export class SettingsModal {
       row.appendChild(saveBtn);
       titleSec.appendChild(row);
     } else {
-      titleSec.appendChild(el('div', 'muted-text', meta.title));
+      titleSec.appendChild(el('div', 'settings-readonly-value', meta.title));
     }
     this.body.appendChild(titleSec);
 
-    // Members section: invite form is the final row inside the members list.
+    // Members: the invite form is the last item in the members list.
     const membersSec = el('section', 'modal-section');
     membersSec.appendChild(el('h3', 'section-title', 'Members'));
     const memberList = el('div', 'member-list');
@@ -152,7 +169,6 @@ export class SettingsModal {
       const info = el('div', 'member-info');
       info.appendChild(el('span', 'member-name', member.username));
       if (member.is_host) info.appendChild(el('span', 'badge host-badge', 'Host'));
-      if (member.id === me.id) info.appendChild(el('span', 'badge you-badge', 'You'));
       row.appendChild(info);
 
       if (canHost) {
@@ -161,12 +177,12 @@ export class SettingsModal {
         roleSelect.innerHTML =
           '<option value="painter">Painter</option><option value="spectator">Spectator</option>';
         roleSelect.value = member.role;
-        roleSelect.disabled = member.is_host;
         roleSelect.addEventListener('change', () => {
           void this.doInvite(
             member.username,
             roleSelect.value as 'painter' | 'spectator',
             false,
+            true,
           );
         });
         controls.appendChild(roleSelect);
@@ -181,42 +197,16 @@ export class SettingsModal {
         }
         row.appendChild(controls);
       } else {
-        row.appendChild(el('span', 'badge', member.role));
+        row.appendChild(el('span', `badge role-${member.role}`, member.role));
       }
       memberList.appendChild(row);
     }
 
     if (canHost) {
-      const inviteForm = el('form', 'row invite-form member-invite-row');
-      const nameInput = el('input', 'text-input');
-      nameInput.type = 'text';
-      nameInput.placeholder = 'Invite by username';
-      nameInput.maxLength = 48;
-      const roleSelect = el('select', 'select-input');
-      roleSelect.innerHTML =
-        '<option value="painter">Painter</option><option value="spectator">Spectator</option>';
-      const inviteBtn = el('button', 'tool-btn primary', 'Invite');
-      inviteBtn.type = 'submit';
-      inviteForm.appendChild(nameInput);
-      inviteForm.appendChild(roleSelect);
-      inviteForm.appendChild(inviteBtn);
-      inviteForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const username = nameInput.value.trim();
-        if (!username) return;
-        const role = roleSelect.value as 'painter' | 'spectator';
-        void this.doInvite(username, role, false);
-      });
-      memberList.appendChild(inviteForm);
-
       if (this.pendingCreate) {
         const confirmBox = el('div', 'invite-confirm');
         confirmBox.appendChild(
-          el(
-            'span',
-            '',
-            `User “${this.pendingCreate.username}” does not exist.`,
-          ),
+          el('span', '', `User “${this.pendingCreate.username}” does not exist.`),
         );
         const createBtn = el(
           'button',
@@ -253,7 +243,9 @@ export class SettingsModal {
         copyBtn.addEventListener('click', async () => {
           const ok = await copyText(this.createdInviteLink || '');
           this.notice = {
-            text: ok ? 'Secret link copied.' : 'Could not copy automatically — select the link manually.',
+            text: ok
+              ? 'Secret link copied.'
+              : 'Could not copy automatically — select the link manually.',
             tone: ok ? 'ok' : 'info',
           };
           this.render();
@@ -263,127 +255,145 @@ export class SettingsModal {
         linkBox.appendChild(row);
         memberList.appendChild(linkBox);
       }
+
+      const inviteForm = el('form', 'row invite-form member-invite-row');
+      const nameInput = el('input', 'text-input');
+      nameInput.type = 'text';
+      nameInput.placeholder = 'Invite by username';
+      nameInput.maxLength = 48;
+      const roleSelect = el('select', 'select-input');
+      roleSelect.innerHTML =
+        '<option value="painter">Painter</option><option value="spectator">Spectator</option>';
+      const inviteBtn = el('button', 'tool-btn primary', 'Invite');
+      inviteBtn.type = 'submit';
+      inviteForm.appendChild(nameInput);
+      inviteForm.appendChild(roleSelect);
+      inviteForm.appendChild(inviteBtn);
+      inviteForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const username = nameInput.value.trim();
+        if (!username) return;
+        const role = roleSelect.value as 'painter' | 'spectator';
+        void this.doInvite(username, role, false);
+      });
+      memberList.appendChild(inviteForm);
     }
     membersSec.appendChild(memberList);
     this.body.appendChild(membersSec);
 
-    if (canHost && openFrame) {
-      this.body.appendChild(this.buildCurrentDrawingSection(openFrame));
-    }
-
+    // Host controls + playback option.
     if (canHost) {
       const hostSec = el('section', 'modal-section host-controls');
       hostSec.appendChild(el('h3', 'section-title', 'Host Controls'));
 
+      const optionLabel = el('label', 'checkbox-row');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = meta.show_erased_strokes;
+      checkbox.addEventListener('change', () => {
+        void this.updateGameOptions(checkbox.checked);
+      });
+      optionLabel.appendChild(checkbox);
+      const optionText = el('span', 'checkbox-row-text');
+      optionText.appendChild(el('span', 'checkbox-row-title', 'Show erased strokes in animations'));
+      optionText.appendChild(
+        el(
+          'span',
+          'checkbox-row-hint',
+          'Include strokes that were drawn and then erased inside the same drawing during playback animations.',
+        ),
+      );
+      optionLabel.appendChild(optionText);
+      hostSec.appendChild(optionLabel);
+
+      const actions = el('div', 'row host-actions');
       const otherMembers = meta.members.filter((m) => !m.is_host);
-      if (this.transferOpen) {
-        const panel = el('div', 'transfer-panel');
-        panel.appendChild(
-          el(
-            'p',
-            'transfer-warning',
-            'Choose the next host. They will gain full control of members and settings, and you will lose host controls. Only transfer this to someone you trust.',
-          ),
-        );
-        const select = el('select', 'select-input transfer-select');
-        for (const m of otherMembers) {
-          const opt = document.createElement('option');
-          opt.value = String(m.id);
-          opt.textContent = m.username;
-          select.appendChild(opt);
-        }
-        panel.appendChild(select);
-        const actions = el('div', 'row');
-        const confirmBtn = el('button', 'tool-btn primary', 'Confirm Transfer');
-        confirmBtn.type = 'button';
-        confirmBtn.disabled = otherMembers.length === 0;
-        confirmBtn.addEventListener('click', () => {
-          if (!select.value) return;
-          void this.doTransferHost(Number(select.value));
-        });
-        const cancelBtn = el('button', 'tool-btn', 'Cancel');
-        cancelBtn.type = 'button';
-        cancelBtn.addEventListener('click', () => {
-          this.transferOpen = false;
-          this.render();
-        });
-        actions.appendChild(confirmBtn);
-        actions.appendChild(cancelBtn);
-        panel.appendChild(actions);
-        hostSec.appendChild(panel);
-      } else {
-        const transferBtn = el('button', 'tool-btn', 'Transfer Host');
-        transferBtn.type = 'button';
-        transferBtn.disabled = otherMembers.length === 0;
-        transferBtn.addEventListener('click', () => {
-          this.transferOpen = true;
-          this.render();
-        });
-        hostSec.appendChild(transferBtn);
-      }
+      const transferBtn = el('button', 'tool-btn', 'Transfer Host');
+      transferBtn.type = 'button';
+      transferBtn.disabled = otherMembers.length === 0;
+      transferBtn.addEventListener('click', () => this.openTransferModal());
+      actions.appendChild(transferBtn);
 
       const deleteBtn = el('button', 'tool-btn danger', 'Delete Game');
       deleteBtn.type = 'button';
       deleteBtn.addEventListener('click', () => {
         void this.doDeleteGame();
       });
-      hostSec.appendChild(deleteBtn);
+      actions.appendChild(deleteBtn);
+      hostSec.appendChild(actions);
       this.body.appendChild(hostSec);
     }
+
+    // Keyboard shortcuts are a per-player preference, available to everyone.
+    const shortcutsSec = el('section', 'modal-section');
+    shortcutsSec.appendChild(el('h3', 'section-title', 'Keyboard Shortcuts'));
+    this.shortcutEditor = buildShortcutEditor(me.id, () => {
+      this.callbacks.onShortcutsChanged?.();
+    });
+    shortcutsSec.appendChild(this.shortcutEditor.element);
+    this.body.appendChild(shortcutsSec);
   }
 
-  private buildCurrentDrawingSection(openFrame: FrameInfo): HTMLElement {
-    const section = el('section', 'modal-section');
-    section.appendChild(el('h3', 'section-title', 'Current Drawing'));
+  private openTransferModal(): void {
+    const meta = this.meta;
+    if (!meta) return;
+    const otherMembers = meta.members.filter((m) => !m.is_host);
+    this.transferOverlay.innerHTML = '';
+    const card = el('div', 'modal-card modal-card-small');
+    const head = el('div', 'modal-head');
+    head.appendChild(el('h2', 'modal-title', 'Transfer Host'));
+    const closeBtn = makeIconButton('close', 'Close', 18, 'icon-btn');
+    closeBtn.addEventListener('click', () => this.closeTransferModal());
+    head.appendChild(closeBtn);
+    card.appendChild(head);
 
-    const statusBtn = el('button', 'drawing-status');
-    statusBtn.type = 'button';
-    statusBtn.setAttribute('aria-expanded', String(this.drawingExpanded));
-    const main = el('span', 'drawing-status-main');
-    const pen = el('span', 'presence-icon');
-    pen.innerHTML = iconMarkup('pen', 14);
-    main.appendChild(pen);
-    main.appendChild(el('span', '', `${openFrame.author_username} is drawing`));
-    statusBtn.appendChild(main);
-    const hint = el('span', 'drawing-status-hint', this.drawingExpanded ? 'Hide' : 'Details');
-    statusBtn.appendChild(hint);
-    const chevron = el('span', 'drawing-status-chevron');
-    chevron.innerHTML = iconMarkup('chevron-down', 16);
-    statusBtn.appendChild(chevron);
-    statusBtn.addEventListener('click', () => {
-      this.drawingExpanded = !this.drawingExpanded;
-      this.render();
-    });
-    section.appendChild(statusBtn);
-
-    if (this.drawingExpanded) {
-      const started = openFrame.started_at > 0 ? openFrame.started_at : openFrame.updated_at;
-      const details = el('div', 'drawing-details');
-      const addRow = (label: string, value: string) => {
-        const row = el('div', 'drawing-detail-row');
-        row.appendChild(el('span', 'drawing-detail-label', label));
-        row.appendChild(el('span', 'drawing-detail-value', value));
-        details.appendChild(row);
-      };
-      addRow(
-        'Started',
-        `${formatRelativeTime(started)} (${formatClock(started)})`,
-      );
-      addRow(
-        'Last update',
-        `${formatRelativeTime(openFrame.updated_at)} (${formatClock(openFrame.updated_at)})`,
-      );
-      addRow('Drawing', `#${openFrame.frame_index + 1}`);
-
-      const forceBtn = el('button', 'tool-btn danger', 'Finish Current Drawing');
-      forceBtn.type = 'button';
-      forceBtn.addEventListener('click', () => {
-        void this.doForceFinish();
-      });
-      details.appendChild(forceBtn);
-      section.appendChild(details);
+    const body = el('div', 'modal-body');
+    body.appendChild(
+      el(
+        'p',
+        'transfer-warning',
+        'Choose the next host. They will gain full control of members and settings, and you will lose host controls. Only transfer this to someone you trust.',
+      ),
+    );
+    const select = el('select', 'select-input transfer-select');
+    for (const m of otherMembers) {
+      const opt = document.createElement('option');
+      opt.value = String(m.id);
+      opt.textContent = m.username;
+      select.appendChild(opt);
     }
-    return section;
+    body.appendChild(select);
+    const error = el('div', 'inline-error');
+    error.style.display = 'none';
+    body.appendChild(error);
+    const actions = el('div', 'row modal-actions');
+    const cancelBtn = el('button', 'tool-btn', 'Cancel');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', () => this.closeTransferModal());
+    const confirmBtn = el('button', 'tool-btn primary', 'Confirm Transfer');
+    confirmBtn.type = 'button';
+    confirmBtn.disabled = otherMembers.length === 0;
+    confirmBtn.addEventListener('click', () => {
+      if (!select.value) return;
+      confirmBtn.disabled = true;
+      void this.doTransferHost(Number(select.value))
+        .catch((err) => {
+          error.textContent = errorMessage(err);
+          error.style.display = '';
+          confirmBtn.disabled = false;
+        });
+    });
+    actions.appendChild(cancelBtn);
+    actions.appendChild(confirmBtn);
+    body.appendChild(actions);
+    card.appendChild(body);
+    this.transferOverlay.appendChild(card);
+    this.transferOverlay.style.display = '';
+  }
+
+  private closeTransferModal(): void {
+    this.transferOverlay.style.display = 'none';
+    this.transferOverlay.innerHTML = '';
   }
 
   private async saveTitle(title: string, btn: HTMLButtonElement): Promise<void> {
@@ -405,10 +415,29 @@ export class SettingsModal {
     }
   }
 
+  private async updateGameOptions(showErased: boolean): Promise<void> {
+    try {
+      await this.api.patchGame(this.gameId, {
+        show_erased_strokes: showErased,
+      });
+      this.notice = {
+        text: showErased
+          ? 'Animations will reveal strokes erased within the same drawing.'
+          : 'Animations will skip strokes erased within the same drawing.',
+        tone: 'ok',
+      };
+      await this.refresh();
+    } catch (err) {
+      this.notice = { text: errorMessage(err), tone: 'error' };
+      this.render();
+    }
+  }
+
   private async doInvite(
     username: string,
     role: 'painter' | 'spectator',
     createIfMissing: boolean,
+    roleChange = false,
   ): Promise<void> {
     try {
       const res = await this.api.invite(
@@ -427,7 +456,9 @@ export class SettingsModal {
       } else {
         this.createdInviteLink = null;
         this.notice = {
-          text: `Invited ${res.username} as ${res.role}.`,
+          text: roleChange
+            ? `Updated ${res.username}’s role to ${res.role}.`
+            : `Invited ${res.username} as ${res.role}.`,
           tone: 'ok',
         };
       }
@@ -461,29 +492,11 @@ export class SettingsModal {
     }
   }
 
-  private async doForceFinish(): Promise<void> {
-    if (!window.confirm('Finish the current drawing now?')) return;
-    try {
-      await this.api.forceFinish(this.gameId);
-      this.notice = { text: 'Current drawing finished.', tone: 'ok' };
-      this.drawingExpanded = false;
-      await this.refresh();
-    } catch (err) {
-      this.notice = { text: errorMessage(err), tone: 'error' };
-      this.render();
-    }
-  }
-
   private async doTransferHost(playerId: number): Promise<void> {
-    try {
-      await this.api.patchGame(this.gameId, { host_player_id: playerId });
-      this.transferOpen = false;
-      this.notice = { text: 'Host status transferred.', tone: 'ok' };
-      await this.refresh();
-    } catch (err) {
-      this.notice = { text: errorMessage(err), tone: 'error' };
-      this.render();
-    }
+    await this.api.patchGame(this.gameId, { host_player_id: playerId });
+    this.closeTransferModal();
+    this.notice = { text: 'Host status transferred.', tone: 'ok' };
+    await this.refresh();
   }
 
   private async doDeleteGame(): Promise<void> {

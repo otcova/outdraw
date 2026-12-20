@@ -33,7 +33,13 @@ async fn request(
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, bytes)
 }
 
@@ -57,7 +63,13 @@ async fn request_json(
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     let json = if bytes.is_empty() {
         Value::Null
     } else {
@@ -371,7 +383,8 @@ async fn undo_to_empty_frame_auto_deletes_and_releases_lock() {
     )
     .await;
 
-    let (status, body) = request_json(&app, Method::POST, &undo_path, Some(&root_token), None).await;
+    let (status, body) =
+        request_json(&app, Method::POST, &undo_path, Some(&root_token), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["frame_deleted"], true);
 
@@ -409,8 +422,22 @@ async fn undo_sync_truncation_and_fresh_client() {
 
     // Frame 0 with two strokes.
     request_json(&app, Method::POST, &start, Some(&root_token), None).await;
-    request(&app, Method::POST, &actions_path, Some(&root_token), Some(stroke_action_body(1.0))).await;
-    request(&app, Method::POST, &actions_path, Some(&root_token), Some(stroke_action_body(2.0))).await;
+    request(
+        &app,
+        Method::POST,
+        &actions_path,
+        Some(&root_token),
+        Some(stroke_action_body(1.0)),
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        &actions_path,
+        Some(&root_token),
+        Some(stroke_action_body(2.0)),
+    )
+    .await;
     let (status, _) = request_json(
         &app,
         Method::POST,
@@ -423,8 +450,22 @@ async fn undo_sync_truncation_and_fresh_client() {
 
     // Frame 1 with two strokes, then undo the last one (frame stays open with 1 stroke).
     request_json(&app, Method::POST, &start, Some(&root_token), None).await;
-    request(&app, Method::POST, &actions_path, Some(&root_token), Some(stroke_action_body(3.0))).await;
-    request(&app, Method::POST, &actions_path, Some(&root_token), Some(stroke_action_body(4.0))).await;
+    request(
+        &app,
+        Method::POST,
+        &actions_path,
+        Some(&root_token),
+        Some(stroke_action_body(3.0)),
+    )
+    .await;
+    request(
+        &app,
+        Method::POST,
+        &actions_path,
+        Some(&root_token),
+        Some(stroke_action_body(4.0)),
+    )
+    .await;
     let (status, body) = request_json(&app, Method::POST, &undo, Some(&root_token), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["frame_deleted"], false);
@@ -458,7 +499,10 @@ async fn undo_sync_truncation_and_fresh_client() {
     let (_, truncate_to, records) = parse_actions_stream(&bytes);
     assert_eq!(truncate_to, u32::MAX);
     assert_eq!(records.len(), 3);
-    assert_eq!(records.iter().map(|r| r.0).collect::<Vec<_>>(), vec![0, 1, 2]);
+    assert_eq!(
+        records.iter().map(|r| r.0).collect::<Vec<_>>(),
+        vec![0, 1, 2]
+    );
 
     // Incremental fetch after seq 2 with current revision returns nothing new.
     let (_, bytes) = request(

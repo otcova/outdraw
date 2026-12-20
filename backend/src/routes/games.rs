@@ -48,7 +48,10 @@ pub async fn create_game(
     let actor = authenticate(&conn, &headers)?;
     let title = req.title.trim().to_string();
     if title.is_empty() {
-        return Err(ApiError::bad_request("invalid_title", "Title cannot be empty"));
+        return Err(ApiError::bad_request(
+            "invalid_title",
+            "Title cannot be empty",
+        ));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
@@ -61,7 +64,11 @@ pub async fn create_game(
         rusqlite::params![game_id, actor.id],
     )?;
     tx.commit()?;
-    Ok((StatusCode::CREATED, Json(GameCreatedResp { id: game_id, title })).into_response())
+    Ok((
+        StatusCode::CREATED,
+        Json(GameCreatedResp { id: game_id, title }),
+    )
+        .into_response())
 }
 
 pub async fn list_all_games(
@@ -116,7 +123,10 @@ pub async fn patch_game(
     if let Some(title) = req.title {
         let trimmed = title.trim().to_string();
         if trimmed.is_empty() {
-            return Err(ApiError::bad_request("invalid_title", "Title cannot be empty"));
+            return Err(ApiError::bad_request(
+                "invalid_title",
+                "Title cannot be empty",
+            ));
         }
         tx.execute(
             "UPDATE games SET title = ?1 WHERE id = ?2",
@@ -124,9 +134,18 @@ pub async fn patch_game(
         )?;
     }
 
+    if let Some(show_erased) = req.show_erased_strokes {
+        tx.execute(
+            "UPDATE games SET show_erased_strokes = ?1 WHERE id = ?2",
+            rusqlite::params![show_erased as i64, id],
+        )?;
+    }
+
     if let Some(new_host) = req.host_player_id {
         let exists: Option<i64> = tx
-            .query_row("SELECT id FROM players WHERE id = ?1", [new_host], |r| r.get(0))
+            .query_row("SELECT id FROM players WHERE id = ?1", [new_host], |r| {
+                r.get(0)
+            })
             .optional()?;
         if exists.is_none() {
             return Err(ApiError::not_found("player_not_found", "Player not found"));
@@ -154,15 +173,16 @@ pub async fn patch_game(
     let _ = game.host_player_id;
     tx.commit()?;
 
-    let (title, host_player_id): (String, i64) = conn.query_row(
-        "SELECT title, host_player_id FROM games WHERE id = ?1",
+    let (title, host_player_id, show_erased_strokes): (String, i64, i64) = conn.query_row(
+        "SELECT title, host_player_id, show_erased_strokes FROM games WHERE id = ?1",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
     Ok(Json(json!({
         "id": id,
         "title": title,
-        "host_player_id": host_player_id
+        "host_player_id": host_player_id,
+        "show_erased_strokes": show_erased_strokes != 0
     })))
 }
 
@@ -196,7 +216,10 @@ pub async fn invite(
     }
     let username = req.username.trim().to_string();
     if username.is_empty() {
-        return Err(ApiError::bad_request("invalid_username", "Username cannot be empty"));
+        return Err(ApiError::bad_request(
+            "invalid_username",
+            "Username cannot be empty",
+        ));
     }
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

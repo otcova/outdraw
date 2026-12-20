@@ -60,6 +60,7 @@ export interface GameMeta {
   is_host: boolean;
   revision: number;
   last_undo_rev: number;
+  show_erased_strokes: boolean;
   members: MemberInfo[];
   frames: FrameInfo[];
 }
@@ -99,7 +100,7 @@ export interface GameListItem {
 }
 
 export interface ToolState {
-  mode: 'pen' | 'eraser' | 'picker';
+  mode: 'select' | 'pen' | 'eraser' | 'picker';
   penType: 0 | 1;
   color: RGBA;
   size: number;
