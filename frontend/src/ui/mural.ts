@@ -19,7 +19,7 @@ export class MuralView {
     const header = el('div', 'mural-header');
     const titleWrap = el('div');
     titleWrap.appendChild(el('h2', 'mural-title', 'Mural'));
-    this.subtitle = el('div', 'mural-subtitle', 'Finished frames');
+    this.subtitle = el('div', 'mural-subtitle', 'Finished drawings');
     titleWrap.appendChild(this.subtitle);
     header.appendChild(titleWrap);
 
@@ -58,15 +58,15 @@ export class MuralView {
     const finalized = meta.frames.filter((f) => !f.is_open);
     this.subtitle.textContent =
       finalized.length > 0
-        ? `${finalized.length} finished frame${finalized.length === 1 ? '' : 's'}`
-        : 'No finished frames yet';
+        ? `${finalized.length} finished drawing${finalized.length === 1 ? '' : 's'}`
+        : 'No finished drawings yet';
 
     if (finalized.length === 0) {
       this.grid.appendChild(
         el(
           'div',
           'mural-empty',
-          'No finished frames yet — finish a drawing to see it in the comic history.',
+          'No finished drawings yet — finish a drawing to see it here.',
         ),
       );
     } else {
@@ -136,7 +136,7 @@ export class MuralView {
 
         const caption = el('div', 'mural-caption');
         caption.appendChild(
-          el('span', 'mural-frame-num', `Frame ${frame.frame_index + 1}`),
+          el('span', 'mural-frame-num', `Drawing ${frame.frame_index + 1}`),
         );
         caption.appendChild(el('span', 'mural-meta', frame.author_username));
         card.appendChild(caption);

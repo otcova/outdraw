@@ -111,6 +111,7 @@ pub struct FrameInfo {
     pub cam_x: f64,
     pub cam_y: f64,
     pub cam_zoom: f64,
+    pub started_at: i64,
     pub updated_at: i64,
 }
 

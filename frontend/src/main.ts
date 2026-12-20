@@ -100,6 +100,7 @@ async function showFolder(): Promise<void> {
       me = await api!.getMe();
       return me;
     },
+    getToken: () => token,
   });
   folderView.mount();
 }

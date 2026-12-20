@@ -134,7 +134,36 @@ export class GameView {
     this.canvas.className = 'draw-canvas';
     this.container.appendChild(this.canvas);
 
-    const topLeft = el('div', 'game-top-left');
+    const topLeft = el('div', 'game-top-left top-pill');
+    this.titleEl = el('div', 'top-title', 'Loading…');
+    topLeft.appendChild(this.titleEl);
+    this.presenceEl = el('div', 'presence-chip');
+    this.presenceEl.style.display = 'none';
+    topLeft.appendChild(this.presenceEl);
+    this.topRightSep = el('span', 'top-pill-sep');
+    this.topRightSep.style.display = 'none';
+    topLeft.appendChild(this.topRightSep);
+    this.settingsBtn = makeIconButton(
+      'settings',
+      'Game settings',
+      18,
+      'embedded-icon-btn',
+    );
+    this.settingsBtn.style.display = 'none';
+    this.settingsBtn.addEventListener('click', () => this.openSettings());
+    topLeft.appendChild(this.settingsBtn);
+    this.muralBtn = makeIconButton(
+      'layout',
+      'Mural view',
+      18,
+      'embedded-icon-btn',
+    );
+    this.muralBtn.style.display = 'none';
+    this.muralBtn.addEventListener('click', () => this.toggleMural());
+    topLeft.appendChild(this.muralBtn);
+    this.container.appendChild(topLeft);
+
+    const topRight = el('div', 'game-top-right');
     const exitBtn = makeLabeledButton(
       'grid',
       this.me.username,
@@ -146,36 +175,7 @@ export class GameView {
       this.destroy();
       this.callbacks.onExitToFolder();
     });
-    topLeft.appendChild(exitBtn);
-    this.presenceEl = el('div', 'presence-chip');
-    this.presenceEl.style.display = 'none';
-    topLeft.appendChild(this.presenceEl);
-    this.container.appendChild(topLeft);
-
-    const topRight = el('div', 'game-top-right top-pill');
-    this.titleEl = el('div', 'top-title', 'Loading…');
-    topRight.appendChild(this.titleEl);
-    this.topRightSep = el('span', 'top-pill-sep');
-    this.topRightSep.style.display = 'none';
-    topRight.appendChild(this.topRightSep);
-    this.settingsBtn = makeIconButton(
-      'settings',
-      'Game settings',
-      18,
-      'embedded-icon-btn',
-    );
-    this.settingsBtn.style.display = 'none';
-    this.settingsBtn.addEventListener('click', () => this.openSettings());
-    topRight.appendChild(this.settingsBtn);
-    this.muralBtn = makeIconButton(
-      'layout',
-      'Mural view',
-      18,
-      'embedded-icon-btn',
-    );
-    this.muralBtn.style.display = 'none';
-    this.muralBtn.addEventListener('click', () => this.toggleMural());
-    topRight.appendChild(this.muralBtn);
+    topRight.appendChild(exitBtn);
     this.container.appendChild(topRight);
 
     this.overlayRoot = el('div', 'overlay-root');
@@ -195,6 +195,7 @@ export class GameView {
     this.toolbar = new Toolbar(this.overlayRoot, this.tool, {
       onToolChange: (tool) => {
         this.tool = tool;
+        this.canvas.classList.toggle('picker-cursor', tool.mode === 'picker');
       },
       onUndo: () => {
         void this.performUndo();
@@ -246,6 +247,7 @@ export class GameView {
         void this.handleStrokeDone(stroke);
       },
       onEraseAt: (wx, wy, radius) => this.handleEraseAt(wx, wy, radius),
+      onPickColor: (sx, sy) => this.handlePickColor(sx, sy),
     });
 
     window.addEventListener('keydown', this.onKeyDown);
@@ -285,6 +287,7 @@ export class GameView {
       this.redoStack = [];
       this.applyMeta(meta);
       this.applyStreamDirect(stream);
+      this.rememberCanvasColors();
       this.recoverCamera();
       this.renderCurrent();
       this.updateUI();
@@ -522,9 +525,19 @@ export class GameView {
       this.actions = full.actions.slice().sort((a, b) => a.seq - b.seq);
       this.revision = full.revision;
       if (this.meta) this.meta.revision = full.revision;
+      this.rememberCanvasColors();
       return;
     }
     this.applyStreamDirect(stream);
+    this.rememberCanvasColors();
+  }
+
+  private rememberCanvasColors(): void {
+    for (const action of this.actions) {
+      if (action.kind === 0 && action.stroke) {
+        this.toolbar.rememberColor(action.stroke.color);
+      }
+    }
   }
 
   private recoverCamera(): void {
@@ -573,6 +586,7 @@ export class GameView {
   private updateUI(): void {
     if (this.destroyed) return;
     if (!this.meta) {
+      this.toolbar.setVisible(false);
       this.toolbar.setState({
         cameraMode: false,
         canUndo: false,
@@ -609,6 +623,13 @@ export class GameView {
     const showSettings =
       !this.cameraMode && (meta.is_host || this.me.is_root);
     const showMural = !this.cameraMode;
+    const drawingAvailable =
+      !this.cameraMode &&
+      this.canPaint() &&
+      viewingLatest &&
+      (!open || open.author_id === this.me.id) &&
+      !this.mosaic.isOpen();
+    this.toolbar.setVisible(this.cameraMode || drawingAvailable);
     this.toolbar.setState({
       cameraMode: this.cameraMode,
       canUndo: this.canUndoNow(),
@@ -755,6 +776,7 @@ export class GameView {
             cam_x: 0,
             cam_y: 0,
             cam_zoom: 1,
+            started_at: Math.floor(Date.now() / 1000),
             updated_at: Math.floor(Date.now() / 1000),
           };
           const wasLatest =
@@ -766,6 +788,7 @@ export class GameView {
           frame.is_open = true;
           frame.author_id = this.me.id;
           frame.author_username = this.me.username;
+          frame.started_at = Math.floor(Date.now() / 1000);
           frame.updated_at = Math.floor(Date.now() / 1000);
         }
         this.revision = res.revision;
@@ -961,6 +984,19 @@ export class GameView {
     }
   }
 
+  private handlePickColor(screenX: number, screenY: number): void {
+    const picked = this.engine.sampleColor(screenX, screenY);
+    if (!picked) return;
+    this.tool = {
+      ...this.tool,
+      mode: 'pen',
+      color: picked,
+    };
+    this.toolbar.setTool(this.tool);
+    this.toolbar.rememberColor(picked);
+    this.canvas.classList.remove('picker-cursor');
+  }
+
   private handleEraseAt(worldX: number, worldY: number, radiusWorld: number): void {
     if (!this.canDrawCanvasNow()) return;
     const hit = findTopHit(
@@ -1152,6 +1188,7 @@ export class GameView {
         );
         if (frame) {
           frame.is_open = true;
+          frame.started_at = Math.floor(Date.now() / 1000);
           frame.updated_at = Math.floor(Date.now() / 1000);
         }
       }

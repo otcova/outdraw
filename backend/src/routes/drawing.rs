@@ -160,7 +160,7 @@ pub async fn meta(
     let mut frames_stmt = conn.prepare(
         r#"
         SELECT f.frame_index, f.author_id, p.username, f.end_seq, f.is_open,
-               f.cam_x, f.cam_y, f.cam_zoom, f.updated_at
+               f.cam_x, f.cam_y, f.cam_zoom, f.started_at, f.updated_at
           FROM frames f
           JOIN players p ON p.id = f.author_id
          WHERE f.game_id = ?1
@@ -177,7 +177,8 @@ pub async fn meta(
             cam_x: row.get(5)?,
             cam_y: row.get(6)?,
             cam_zoom: row.get(7)?,
-            updated_at: row.get(8)?,
+            started_at: row.get(8)?,
+            updated_at: row.get(9)?,
         })
     })?;
     let mut frames = Vec::new();
@@ -300,8 +301,8 @@ pub async fn start_frame(
     };
     let now = now_ts();
     tx.execute(
-        "INSERT INTO frames (game_id, frame_index, author_id, end_seq, is_open, cam_x, cam_y, cam_zoom, updated_at)
-         VALUES (?1, ?2, ?3, ?4, 1, 0.0, 0.0, 1.0, ?5)",
+        "INSERT INTO frames (game_id, frame_index, author_id, end_seq, is_open, cam_x, cam_y, cam_zoom, started_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, 1, 0.0, 0.0, 1.0, ?5, ?5)",
         rusqlite::params![game_id, new_index, player.id, prev_end, now],
     )?;
     let new_rev = game.revision + 1;
@@ -564,9 +565,10 @@ pub async fn reopen_frame(
         ));
     }
     let new_rev = game.revision + 1;
+    let now = now_ts();
     tx.execute(
-        "UPDATE frames SET is_open = 1, updated_at = ?1 WHERE game_id = ?2 AND frame_index = ?3",
-        rusqlite::params![now_ts(), game_id, frame_index],
+        "UPDATE frames SET is_open = 1, started_at = ?1, updated_at = ?1 WHERE game_id = ?2 AND frame_index = ?3",
+        rusqlite::params![now, game_id, frame_index],
     )?;
     tx.execute(
         "UPDATE games SET revision = ?1, last_undo_rev = ?1 WHERE id = ?2",

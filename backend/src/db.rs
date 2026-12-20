@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS frames (
     cam_x       REAL NOT NULL DEFAULT 0.0,
     cam_y       REAL NOT NULL DEFAULT 0.0,
     cam_zoom    REAL NOT NULL DEFAULT 1.0,
+    started_at  INTEGER NOT NULL DEFAULT 0,
     updated_at  INTEGER NOT NULL,
     PRIMARY KEY (game_id, frame_index)
 );
@@ -59,6 +60,23 @@ CREATE TABLE IF NOT EXISTS actions (
 ) WITHOUT ROWID;
 "#,
     )?;
+
+    // Migration for databases created before frames tracked their start time.
+    let has_started_at: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('frames') WHERE name = 'started_at'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_started_at == 0 {
+        conn.execute(
+            "ALTER TABLE frames ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE frames SET started_at = updated_at WHERE started_at = 0",
+            [],
+        )?;
+    }
     Ok(())
 }
 

@@ -29,18 +29,18 @@ export class PlaybackController {
 
     this.prevBtn = makeIconButton(
       'chevron-left',
-      'Previous frame (←)',
+      'Previous drawing (←)',
       20,
       'playback-btn icon-only',
     );
     this.bar.appendChild(this.prevBtn);
 
-    this.label = el('span', 'playback-label', 'Frame 0 / 0');
+    this.label = el('span', 'playback-label', '0 / 0');
     this.bar.appendChild(this.label);
 
     this.nextBtn = makeIconButton(
       'chevron-right',
-      'Next frame (→)',
+      'Next drawing (→)',
       20,
       'playback-btn icon-only',
     );
@@ -53,7 +53,7 @@ export class PlaybackController {
   update(state: PlaybackState): void {
     const total = state.totalFrames;
     if (total <= 0 || state.currentIndex < 0) {
-      this.label.textContent = 'No frames';
+      this.label.textContent = 'No drawings';
     } else {
       this.label.textContent = `${state.currentIndex + 1} / ${total}`;
     }

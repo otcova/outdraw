@@ -1,28 +1,61 @@
-import type { Camera, Stroke, StrokePoint } from '../types';
+import type { Camera, RGBA, Stroke, StrokePoint } from '../types';
 
 function rgbaString(color: [number, number, number, number]): string {
   return `rgba(${color[0]}, ${color[1]}, ${color[2]}, ${(color[3] / 255).toFixed(3)})`;
 }
 
 /**
- * Trace a smooth Catmull-Rom curve through every input point. The curve is
- * converted to cubic Béziers so it renders consistently across browsers.
+ * Points with a turn sharper than ~70° are treated as intentional corners.
+ * Smoothing still runs along the spans between corners, so shaky freehand
+ * curves stay soft without rounding deliberate right-angle corners.
  */
-function traceSmoothPath(
+const CORNER_COS_THRESHOLD = 0.35;
+
+function isCornerPoint(pts: StrokePoint[], index: number): boolean {
+  if (index <= 0 || index >= pts.length - 1) return false;
+  const a = pts[index - 1];
+  const b = pts[index];
+  const c = pts[index + 1];
+  const ax = b.x - a.x;
+  const ay = b.y - a.y;
+  const bx = c.x - b.x;
+  const by = c.y - b.y;
+  const la = Math.hypot(ax, ay);
+  const lb = Math.hypot(bx, by);
+  if (la < 0.001 || lb < 0.001) return false;
+  const cos = Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)));
+  return cos < CORNER_COS_THRESHOLD;
+}
+
+function buildSmoothRuns(pts: StrokePoint[]): Array<[number, number]> {
+  if (pts.length < 2) return [];
+  const runs: Array<[number, number]> = [];
+  let start = 0;
+  for (let i = 1; i < pts.length - 1; i++) {
+    if (isCornerPoint(pts, i)) {
+      runs.push([start, i]);
+      start = i;
+    }
+  }
+  runs.push([start, pts.length - 1]);
+  return runs.filter(([from, to]) => to > from);
+}
+
+function traceSmoothRun(
   ctx: CanvasRenderingContext2D,
   pts: StrokePoint[],
+  start: number,
+  end: number,
 ): void {
-  if (pts.length < 2) return;
-  ctx.moveTo(pts[0].x, pts[0].y);
-  if (pts.length === 2) {
-    ctx.lineTo(pts[1].x, pts[1].y);
-    return;
-  }
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
+  for (let i = start; i < end; i++) {
     const p1 = pts[i];
     const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    if (end - start === 1) {
+      ctx.lineTo(p2.x, p2.y);
+      continue;
+    }
+    const p0 = i - 1 >= start ? pts[i - 1] : p1;
+    const p3 = i + 2 <= end ? pts[i + 2] : p2;
     const cp1x = p1.x + (p2.x - p0.x) / 6;
     const cp1y = p1.y + (p2.y - p0.y) / 6;
     const cp2x = p2.x - (p3.x - p1.x) / 6;
@@ -31,49 +64,65 @@ function traceSmoothPath(
   }
 }
 
-function sampleSmoothStroke(
+/**
+ * Trace a Catmull-Rom-derived path through each smooth span. The curve is
+ * emitted as cubic Béziers and resets at intentional corner points.
+ */
+function traceSmoothPath(
+  ctx: CanvasRenderingContext2D,
   pts: StrokePoint[],
-  stepsPerSegment = 8,
-): StrokePoint[] {
+): void {
+  if (pts.length < 2) return;
+  ctx.moveTo(pts[0].x, pts[0].y);
+  const runs = buildSmoothRuns(pts);
+  for (const [start, end] of runs) {
+    traceSmoothRun(ctx, pts, start, end);
+  }
+}
+
+function sampleSmoothStroke(pts: StrokePoint[]): StrokePoint[] {
   if (pts.length < 2) return pts.map((p) => ({ ...p }));
+  const runs = buildSmoothRuns(pts);
   const out: StrokePoint[] = [];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    const segmentLength = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    const steps = Math.max(
-      3,
-      Math.min(24, Math.ceil(segmentLength / 3), stepsPerSegment * 3),
-    );
-    for (let step = 0; step < steps; step++) {
-      const t = step / steps;
-      const t2 = t * t;
-      const t3 = t2 * t;
-      const x =
-        0.5 *
-        (2 * p1.x +
-          (-p0.x + p2.x) * t +
-          (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
-          (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-      const y =
-        0.5 *
-        (2 * p1.y +
-          (-p0.y + p2.y) * t +
-          (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
-          (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
-      const eased = t * t * (3 - 2 * t);
-      out.push({
-        x,
-        y,
-        widthScale:
-          p1.widthScale + (p2.widthScale - p1.widthScale) * eased,
-      });
+  let started = false;
+  for (const [start, end] of runs) {
+    if (!started) {
+      out.push({ ...pts[start] });
+      started = true;
+    }
+    for (let i = start; i < end; i++) {
+      const p1 = pts[i];
+      const p2 = pts[i + 1];
+      const p0 = i - 1 >= start ? pts[i - 1] : p1;
+      const p3 = i + 2 <= end ? pts[i + 2] : p2;
+      const segmentLength = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const steps = Math.max(3, Math.min(12, Math.ceil(segmentLength / 4)));
+      for (let step = 1; step <= steps; step++) {
+        const t = step / steps;
+        const t2 = t * t;
+        const t3 = t2 * t;
+        const x =
+          0.5 *
+          (2 * p1.x +
+            (-p0.x + p2.x) * t +
+            (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
+            (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
+        const y =
+          0.5 *
+          (2 * p1.y +
+            (-p0.y + p2.y) * t +
+            (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
+            (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
+        const eased = t * t * (3 - 2 * t);
+        out.push({
+          x,
+          y,
+          widthScale:
+            p1.widthScale + (p2.widthScale - p1.widthScale) * eased,
+        });
+      }
     }
   }
-  const last = pts[pts.length - 1];
-  out.push({ ...last });
   return out;
 }
 
@@ -83,6 +132,8 @@ function drawVariableStroke(
 ): void {
   const sampled = sampleSmoothStroke(stroke.points);
   if (sampled.length === 0) return;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
   if (sampled.length === 1) {
     const radius = Math.max(
       0.2,
@@ -94,65 +145,21 @@ function drawVariableStroke(
     return;
   }
 
-  const left: StrokePoint[] = [];
-  const right: StrokePoint[] = [];
-  for (let i = 0; i < sampled.length; i++) {
-    const prev = sampled[Math.max(0, i - 1)];
-    const next = sampled[Math.min(sampled.length - 1, i + 1)];
-    const tx = next.x - prev.x;
-    const ty = next.y - prev.y;
-    const len = Math.hypot(tx, ty) || 1;
-    const nx = -ty / len;
-    const ny = tx / len;
-    const half =
-      Math.max(
-        0.125,
-        (stroke.baseWidth * sampled[i].widthScale) / 128 / 2,
-      );
-    left.push({
-      x: sampled[i].x + nx * half,
-      y: sampled[i].y + ny * half,
-      widthScale: sampled[i].widthScale,
-    });
-    right.push({
-      x: sampled[i].x - nx * half,
-      y: sampled[i].y - ny * half,
-      widthScale: sampled[i].widthScale,
-    });
+  // Stamp densely sampled capsule segments. Round caps at every sample make
+  // corners round as well and avoid the self-intersection artifacts a filled
+  // variable-width outline can produce at sharp high-width corners.
+  for (let i = 1; i < sampled.length; i++) {
+    const a = sampled[i - 1];
+    const b = sampled[i];
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 0.0001) continue;
+    const wa = (stroke.baseWidth * a.widthScale) / 128;
+    const wb = (stroke.baseWidth * b.widthScale) / 128;
+    ctx.lineWidth = Math.max(0.25, (wa + wb) / 2);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
   }
-
-  ctx.beginPath();
-  ctx.moveTo(left[0].x, left[0].y);
-  for (let i = 1; i < left.length; i++) {
-    ctx.lineTo(left[i].x, left[i].y);
-  }
-  for (let i = right.length - 1; i >= 0; i--) {
-    ctx.lineTo(right[i].x, right[i].y);
-  }
-  ctx.closePath();
-  ctx.fill();
-
-  // Round caps keep the ends from looking cut off.
-  const firstHalf = Math.max(
-    0.125,
-    (stroke.baseWidth * sampled[0].widthScale) / 128 / 2,
-  );
-  const lastHalf = Math.max(
-    0.125,
-    (stroke.baseWidth * sampled[sampled.length - 1].widthScale) / 128 / 2,
-  );
-  ctx.beginPath();
-  ctx.arc(sampled[0].x, sampled[0].y, firstHalf, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.arc(
-    sampled[sampled.length - 1].x,
-    sampled[sampled.length - 1].y,
-    lastHalf,
-    0,
-    Math.PI * 2,
-  );
-  ctx.fill();
 }
 
 export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
@@ -251,6 +258,50 @@ export class CanvasEngine {
 
   getPreview(): Stroke | null {
     return this.preview;
+  }
+
+  /** Sample the rendered canvas near a screen point for the eyedropper tool. */
+  sampleColor(sx: number, sy: number): RGBA | null {
+    const cx = Math.round(sx * this.dpr);
+    const cy = Math.round(sy * this.dpr);
+    if (
+      cx < 0 ||
+      cy < 0 ||
+      cx >= this.canvas.width ||
+      cy >= this.canvas.height
+    ) {
+      return null;
+    }
+    const radius = Math.max(2, Math.round(2 * this.dpr));
+    const x0 = Math.max(0, cx - radius);
+    const y0 = Math.max(0, cy - radius);
+    const x1 = Math.min(this.canvas.width, cx + radius + 1);
+    const y1 = Math.min(this.canvas.height, cy + radius + 1);
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w <= 0 || h <= 0) return null;
+    let data: Uint8ClampedArray;
+    try {
+      data = this.ctx.getImageData(x0, y0, w, h).data;
+    } catch {
+      return null;
+    }
+    const bg = [251, 250, 246];
+    let best: RGBA | null = null;
+    let bestDistance = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 16) continue;
+      const distance =
+        Math.abs(data[i] - bg[0]) +
+        Math.abs(data[i + 1] - bg[1]) +
+        Math.abs(data[i + 2] - bg[2]);
+      if (distance > bestDistance) {
+        bestDistance = distance;
+        best = [data[i], data[i + 1], data[i + 2], 255];
+      }
+    }
+    return bestDistance >= 36 ? best : null;
   }
 
   screenToWorld(sx: number, sy: number): { x: number; y: number } {

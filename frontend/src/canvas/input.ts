@@ -10,6 +10,7 @@ export interface InputCallbacks {
   onStrokeDone(stroke: Stroke): void;
   onCancelStroke?(): void;
   onEraseAt(worldX: number, worldY: number, radiusWorld: number): void;
+  onPickColor?(screenX: number, screenY: number): void;
 }
 
 interface PointerRecord {
@@ -239,6 +240,11 @@ export class InputController {
 
   private startPenOrErase(e: PointerEvent, sx: number, sy: number): void {
     const tool = this.callbacks.getTool();
+    if (tool.mode === 'picker') {
+      this.callbacks.onPickColor?.(sx, sy);
+      this.mode = 'idle';
+      return;
+    }
     if (tool.mode === 'eraser') {
       this.mode = 'erase';
       this.erasePointerId = e.pointerId;

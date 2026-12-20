@@ -544,6 +544,7 @@ async fn meta_force_finish_reopen_and_invite_permissions() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(meta["frames"][0]["is_open"], false);
+    assert!(meta["frames"][0]["started_at"].as_i64().unwrap_or(0) > 0);
     assert_eq!(meta["role"], "spectator");
 
     // Author can reopen the latest frame.
@@ -565,6 +566,7 @@ async fn meta_force_finish_reopen_and_invite_permissions() {
     )
     .await;
     assert_eq!(meta["frames"][0]["is_open"], true);
+    assert!(meta["frames"][0]["started_at"].as_i64().unwrap_or(0) > 0);
     assert_eq!(meta["members"][0]["id"], root_id);
     assert_eq!(meta["frames"][0]["cam_x"], 0.0);
 }

@@ -42,6 +42,7 @@ export interface FrameInfo {
   cam_x: number;
   cam_y: number;
   cam_zoom: number;
+  started_at: number;
   updated_at: number;
 }
 
@@ -98,7 +99,7 @@ export interface GameListItem {
 }
 
 export interface ToolState {
-  mode: 'pen' | 'eraser';
+  mode: 'pen' | 'eraser' | 'picker';
   penType: 0 | 1;
   color: RGBA;
   size: number;

@@ -2,6 +2,7 @@ export type IconName =
   | 'pen'
   | 'pen-dynamic'
   | 'eraser'
+  | 'eyedropper'
   | 'undo'
   | 'redo'
   | 'finish'
@@ -11,6 +12,7 @@ export type IconName =
   | 'layout'
   | 'chevron-left'
   | 'chevron-right'
+  | 'chevron-down'
   | 'camera'
   | 'arrow-left'
   | 'key'
@@ -28,6 +30,8 @@ const BODIES: Record<IconName, string> = {
     '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/><path d="M2 7h4"/><path d="M1 12h3"/><path d="M3 17h2"/>',
   eraser:
     '<path d="M20 20H7L3 16a2 2 0 0 1 0-2.8l9.2-9.2a2 2 0 0 1 2.8 0l5 5a2 2 0 0 1 0 2.8L11 20"/><path d="M18 13l-5-5"/>',
+  eyedropper:
+    '<path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4z"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
   redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
   finish: '<path d="M5 21V4"/><path d="M5 4h12l-2 4 2 4H5"/>',
@@ -40,6 +44,7 @@ const BODIES: Record<IconName, string> = {
     '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>',
   'chevron-left': '<path d="m15 18-6-6 6-6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+  'chevron-down': '<path d="m6 9 6 6 6-6"/>',
   camera:
     '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
   'arrow-left': '<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>',
