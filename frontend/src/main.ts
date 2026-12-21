@@ -1,9 +1,10 @@
 import './style.css';
-import { ApiClient, ApiError } from './api';
+import { ApiClient, ApiError, apiErrorMessage } from './api';
 import type { Me } from './types';
 import { FolderView } from './ui/folder';
 import { GameView } from './ui/game';
 import { el } from './ui/utils';
+import { iconMarkup } from './ui/icons';
 
 const app = document.getElementById('app');
 if (!app) {
@@ -15,6 +16,7 @@ let api: ApiClient | null = null;
 let me: Me | null = null;
 let folderView: FolderView | null = null;
 let gameView: GameView | null = null;
+let shareToken: string | null = null;
 
 function teardownViews(): void {
   if (gameView) {
@@ -30,6 +32,7 @@ function teardownViews(): void {
 
 function setToken(newToken: string): void {
   token = newToken;
+  shareToken = null;
   if (api) api.setToken(newToken);
   const url = `${window.location.pathname}?${newToken}`;
   window.history.replaceState(null, '', url);
@@ -39,13 +42,15 @@ function renderLanding(message?: string): void {
   teardownViews();
   const page = el('div', 'landing-page');
   const card = el('div', 'landing-card');
-  card.appendChild(el('div', 'landing-icon', '🏠'));
-  card.appendChild(el('h1', 'landing-title', 'House Draw'));
+  const landingIcon = el('div', 'landing-icon');
+  landingIcon.innerHTML = iconMarkup('brushes', 34);
+  card.appendChild(landingIcon);
+  card.appendChild(el('h1', 'landing-title', 'Outdraw'));
   card.appendChild(
     el(
       'p',
       'landing-subtitle',
-      'A relaxed, turn-based collaborative vector drawing game for friends. Open your secret player link to enter.',
+      'A relaxed, turn-based collaborative drawing game for friends. Open your secret player link to enter.',
     ),
   );
   if (message) {
@@ -76,7 +81,7 @@ function renderLanding(message?: string): void {
     el(
       'p',
       'muted-text landing-note',
-      'Games have no public URL — your 22-character player token is your key.',
+      'Your player link is private. Share spectator links from the mural instead.',
     ),
   );
   page.appendChild(card);
@@ -117,9 +122,7 @@ async function exitToFolder(): Promise<void> {
       renderLanding('Your player link is invalid or has been rotated.');
       return;
     }
-    renderLanding(
-      err instanceof Error ? err.message : 'Unable to reach the server.',
-    );
+    renderLanding(`Unable to connect: ${apiErrorMessage(err)}`);
     return;
   }
   await showFolder();
@@ -128,11 +131,18 @@ async function exitToFolder(): Promise<void> {
 function openGame(gameId: number): void {
   if (!api || !me) return;
   teardownViews();
-  gameView = new GameView(app!, api, me, gameId, {
-    onExitToFolder: () => {
-      void exitToFolder();
+  gameView = new GameView(
+    app!,
+    api,
+    me,
+    gameId,
+    {
+      onExitToFolder: () => {
+        void exitToFolder();
+      },
     },
-  });
+    shareToken ?? undefined,
+  );
 }
 
 async function bootstrap(): Promise<void> {
@@ -145,14 +155,29 @@ async function bootstrap(): Promise<void> {
     me = await api.getMe();
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      renderLanding('That secret player token is invalid.');
-    } else {
-      renderLanding(
-        err instanceof Error
-          ? `Unable to connect: ${err.message}`
-          : 'Unable to connect to the server.',
-      );
+      try {
+        const shareMeta = await ApiClient.resolveShare(token);
+        api = new ApiClient(token, undefined, true);
+        shareToken = token;
+        me = {
+          id: -1,
+          username: 'Guest',
+          is_root: false,
+          games: [],
+          invitations: [],
+        };
+        openGame(shareMeta.id);
+        return;
+      } catch (shareErr) {
+        if (shareErr instanceof ApiError && shareErr.status === 404) {
+          renderLanding('That secret player token is invalid.');
+        } else {
+          renderLanding(`Unable to connect: ${apiErrorMessage(shareErr)}`);
+        }
+        return;
+      }
     }
+    renderLanding(`Unable to connect: ${apiErrorMessage(err)}`);
     return;
   }
   if (me.games.length === 1 && me.games[0].role === 'painter') {

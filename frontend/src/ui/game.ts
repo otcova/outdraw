@@ -1,4 +1,4 @@
-import { ApiClient, ApiError } from '../api';
+import { ApiClient, ApiError, apiErrorMessage } from '../api';
 import {
   computeStrokeBBox,
   decodeActionsStream,
@@ -18,7 +18,7 @@ import type {
 } from '../types';
 import { CanvasEngine, fitCameraToStrokes } from '../canvas/engine';
 import { InputController } from '../canvas/input';
-import { findTopHit } from '../canvas/hitTest';
+import { findTopHit, strokeIntersectsRect } from '../canvas/hitTest';
 import { MuralView } from './mural';
 import { PlaybackController } from './playback';
 import { SettingsModal } from './settings';
@@ -26,11 +26,14 @@ import { Toolbar } from './toolbar';
 import { iconMarkup, makeIconButton, makeLabeledButton } from './icons';
 import {
   eventToBinding,
+  formatBinding,
   loadShortcuts,
   type ShortcutAction,
   type ShortcutMap,
 } from './shortcuts';
 import { el, formatClock, formatRelativeTime } from './utils';
+import { confirmDialog } from './confirm';
+import { RealtimeClient } from '../realtime';
 
 export interface GameViewCallbacks {
   onExitToFolder(): void;
@@ -93,9 +96,14 @@ export class GameView {
   private presenceOpen = false;
   private titleEl: HTMLSpanElement;
   private titleMuralBtn: HTMLButtonElement;
+  private finishTopBtn: HTMLButtonElement;
   private topLeftSep: HTMLSpanElement;
   private settingsBtn: HTMLButtonElement;
+  private isShareViewer = false;
+  private shareToken: string | null = null;
   private overlayRoot: HTMLDivElement;
+  private bottomDock: HTMLDivElement;
+  private bottomBar: HTMLDivElement;
   private fatalEl: HTMLDivElement;
 
   private engine: CanvasEngine;
@@ -119,7 +127,9 @@ export class GameView {
   private renderedCutoff = -1;
   private redoStack: Action[] = [];
   private cameraMode = false;
-  private pollTimer: number | null = null;
+  private realtime: RealtimeClient | null = null;
+  private realtimeDebounce: number | null = null;
+  private syncQueued = false;
   private animation: AnimationState | null = null;
 
   private outbox: OutboxItem[] = [];
@@ -132,6 +142,13 @@ export class GameView {
   private selectedSeqs = new Set<number>();
   private selectionBounds: [number, number, number, number] | null = null;
   private selectionDrag: SelectionDragState | null = null;
+  private marqueeDrag: {
+    startSx: number;
+    startSy: number;
+    currentSx: number;
+    currentSy: number;
+    append: boolean;
+  } | null = null;
 
   private saveError = false;
   private pollError = false;
@@ -144,12 +161,15 @@ export class GameView {
     me: Me,
     gameId: number,
     callbacks: GameViewCallbacks,
+    shareToken?: string,
   ) {
     this.root = root;
     this.api = api;
     this.me = me;
     this.gameId = gameId;
     this.callbacks = callbacks;
+    this.shareToken = shareToken ?? null;
+    this.isShareViewer = !!shareToken;
 
     root.innerHTML = '';
     this.container = el('div', 'game-view');
@@ -160,6 +180,19 @@ export class GameView {
 
     this.shortcuts = loadShortcuts(this.me.id);
     const topLeft = el('div', 'game-top-left top-pill');
+    if (!this.isShareViewer) {
+      const exitBtn = makeIconButton(
+        'user',
+        'Your games',
+        18,
+        'embedded-icon-btn',
+      );
+      exitBtn.addEventListener('click', () => {
+        this.destroy();
+        this.callbacks.onExitToFolder();
+      });
+      topLeft.appendChild(exitBtn);
+    }
     this.settingsBtn = makeIconButton(
       'settings',
       'Settings',
@@ -167,55 +200,56 @@ export class GameView {
       'embedded-icon-btn',
     );
     this.settingsBtn.addEventListener('click', () => this.openSettings());
-    topLeft.appendChild(this.settingsBtn);
-    this.topLeftSep = el('span', 'top-pill-sep');
-    topLeft.appendChild(this.topLeftSep);
-
-    this.titleMuralBtn = el('button', 'title-mural-btn');
-    this.titleMuralBtn.type = 'button';
-    this.titleMuralBtn.title = 'Open mural';
-    const titleIcon = el('span', 'title-mural-icon');
-    titleIcon.innerHTML = iconMarkup('layout', 16);
-    this.titleEl = el('span', 'top-title', 'Loading…');
-    this.titleMuralBtn.appendChild(titleIcon);
-    this.titleMuralBtn.appendChild(this.titleEl);
+    if (!this.isShareViewer) topLeft.appendChild(this.settingsBtn);
+    this.titleMuralBtn = makeIconButton(
+      'grid',
+      'Mural',
+      18,
+      'embedded-icon-btn',
+    );
     this.titleMuralBtn.addEventListener('click', () => this.toggleMural());
     topLeft.appendChild(this.titleMuralBtn);
+    this.topLeftSep = el('span', 'top-pill-sep');
+    topLeft.appendChild(this.topLeftSep);
+    this.titleEl = el('span', 'top-title', 'Loading…');
+    topLeft.appendChild(this.titleEl);
+    this.container.appendChild(topLeft);
 
-    this.presenceBtn = el('button', 'presence-chip');
+    const topRight = el('div', 'game-top-right');
+    this.finishTopBtn = makeLabeledButton(
+      'finish',
+      'Finish drawing',
+      'Finish drawing so others can see it',
+      18,
+      'tool-btn labeled primary top-finish-btn',
+    );
+    this.finishTopBtn.addEventListener('click', () => this.enterCameraMode());
+    this.finishTopBtn.style.display = 'none';
+    topRight.appendChild(this.finishTopBtn);
+
+    this.presenceBtn = el('button', 'presence-chip top-author-btn');
     this.presenceBtn.type = 'button';
     this.presenceBtn.style.display = 'none';
     this.presenceBtn.setAttribute('aria-expanded', 'false');
     this.presenceBtn.addEventListener('click', () => this.togglePresencePopover());
-    topLeft.appendChild(this.presenceBtn);
+    topRight.appendChild(this.presenceBtn);
 
     this.presencePopover = el('div', 'presence-popover');
     this.presencePopover.style.display = 'none';
     this.presencePopover.setAttribute('role', 'dialog');
     this.presencePopover.setAttribute('aria-label', 'Current drawing');
-    topLeft.appendChild(this.presencePopover);
-    this.container.appendChild(topLeft);
-
-    const topRight = el('div', 'game-top-right');
-    const exitBtn = makeLabeledButton(
-      'grid',
-      this.me.username,
-      'Your games and player info',
-      18,
-      'top-pill top-home-btn',
-    );
-    exitBtn.addEventListener('click', () => {
-      this.destroy();
-      this.callbacks.onExitToFolder();
-    });
-    topRight.appendChild(exitBtn);
+    topRight.appendChild(this.presencePopover);
     this.container.appendChild(topRight);
 
     this.overlayRoot = el('div', 'overlay-root');
     this.container.appendChild(this.overlayRoot);
 
+    this.bottomDock = el('div', 'bottom-dock');
+    this.bottomBar = el('div', 'bottom-bar');
+    this.bottomDock.appendChild(this.bottomBar);
+    this.container.appendChild(this.bottomDock);
     const playbackRoot = el('div', 'playback-root');
-    this.container.appendChild(playbackRoot);
+    this.bottomBar.appendChild(playbackRoot);
 
     this.fatalEl = el('div', 'fatal-overlay');
     this.fatalEl.style.display = 'none';
@@ -225,7 +259,7 @@ export class GameView {
 
     this.engine = new CanvasEngine(this.canvas);
 
-    this.toolbar = new Toolbar(this.overlayRoot, this.tool, {
+    this.toolbar = new Toolbar(this.bottomBar, this.tool, {
       onToolChange: (tool) => {
         const prevMode = this.tool.mode;
         this.tool = tool;
@@ -254,6 +288,7 @@ export class GameView {
       },
     }, this.container);
 
+    this.updateViewfinderLayout();
     this.playback = new PlaybackController(playbackRoot, {
       onPrev: () => this.jumpToFrame(this.viewingFrameIndex - 1, true),
       onNext: () => this.jumpToFrame(this.viewingFrameIndex + 1, true),
@@ -273,6 +308,7 @@ export class GameView {
       },
       onShortcutsChanged: () => {
         this.shortcuts = loadShortcuts(this.me.id);
+        this.applyShortcutHints();
       },
     });
 
@@ -287,17 +323,24 @@ export class GameView {
       onStrokeDone: (stroke) => {
         void this.handleStrokeDone(stroke);
       },
+      onCancelStroke: () => {
+        void this.abandonEmptyFrame();
+      },
       onEraseAt: (wx, wy, radius) => this.handleEraseAt(wx, wy, radius),
       onPickColor: (sx, sy) => this.handlePickColor(sx, sy),
       onSelectStart: (sx, sy, shift) => this.handleSelectStart(sx, sy, shift),
       onSelectMove: (sx, sy) => this.handleSelectMove(sx, sy),
-      onSelectEnd: () => this.handleSelectEnd(),
+      onSelectEnd: () => {
+        void this.handleSelectEnd();
+      },
       onSelectCancel: () => this.handleSelectCancel(),
     });
 
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('resize', this.onWindowResize);
     document.addEventListener('pointerdown', this.onDocumentPointerDown);
 
+    this.applyShortcutHints();
     this.updateUI();
     void this.loadInitial();
   }
@@ -305,9 +348,9 @@ export class GameView {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    if (this.pollTimer !== null) window.clearInterval(this.pollTimer);
     if (this.animation) cancelAnimationFrame(this.animation.rafId);
-    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.stopRealtime();
+    window.removeEventListener('resize', this.onWindowResize);
     window.removeEventListener('keydown', this.onKeyDown);
     document.removeEventListener('pointerdown', this.onDocumentPointerDown);
     this.input.destroy();
@@ -338,11 +381,10 @@ export class GameView {
       this.recoverCamera();
       this.renderCurrent();
       this.updateUI();
-      this.setupPolling();
+      this.startRealtime();
     } catch (err) {
       if (this.destroyed) return;
-      const message = err instanceof Error ? err.message : 'Unable to load game';
-      this.showFatal(message);
+      this.showFatal(apiErrorMessage(err) || 'Unable to load game');
     } finally {
       this.loading = false;
     }
@@ -373,20 +415,72 @@ export class GameView {
     this.fatalEl.style.display = '';
   }
 
-  private setupPolling(): void {
-    if (this.pollTimer !== null) return;
-    this.pollTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void this.pollInternal(false);
+  private startRealtime(): void {
+    if (this.realtime) return;
+    this.realtime = new RealtimeClient(this.api.getWebSocketUrl(), (event) => {
+      if (
+        event.type === 'game' &&
+        event.game_id !== undefined &&
+        event.game_id !== this.gameId
+      ) {
+        return;
       }
-    }, 4000);
-    document.addEventListener('visibilitychange', this.onVisibilityChange);
+      this.requestServerSync();
+    });
+    this.realtime.connect();
   }
 
-  private onVisibilityChange = () => {
-    if (!this.destroyed && document.visibilityState === 'visible') {
-      void this.pollInternal(false);
+  private stopRealtime(): void {
+    this.realtime?.close();
+    this.realtime = null;
+    if (this.realtimeDebounce !== null) {
+      window.clearTimeout(this.realtimeDebounce);
+      this.realtimeDebounce = null;
     }
+  }
+
+  private requestServerSync(): void {
+    if (this.destroyed) return;
+    if (this.realtimeDebounce !== null) {
+      window.clearTimeout(this.realtimeDebounce);
+    }
+    this.realtimeDebounce = window.setTimeout(() => {
+      this.realtimeDebounce = null;
+      void this.pollInternal(false);
+    }, 90);
+  }
+
+  private captureViewport(): { x: number; y: number; w: number; h: number } {
+    const width = window.innerWidth;
+    const height = window.visualViewport?.height ?? window.innerHeight;
+    const mobile = width <= 760;
+    const side = mobile ? 14 : 24;
+    const top = mobile ? 112 : 76;
+    const bottom = mobile ? 14 : 24;
+    const availW = Math.max(120, width - side * 2);
+    const availH = Math.max(90, height - top - bottom);
+    const w = Math.min(availW, availH * 1.5);
+    const h = w / 1.5;
+    return {
+      x: (width - w) / 2,
+      y: top + (availH - h) / 2,
+      w,
+      h,
+    };
+  }
+
+  private updateViewfinderLayout(): void {
+    const rect = this.captureViewport();
+    const frame = this.container.querySelector<HTMLElement>('.viewfinder-frame');
+    if (!frame) return;
+    frame.style.left = `${rect.x}px`;
+    frame.style.top = `${rect.y}px`;
+    frame.style.width = `${rect.w}px`;
+    frame.style.height = `${rect.h}px`;
+  }
+
+  private onWindowResize = () => {
+    this.updateViewfinderLayout();
   };
 
   // ------------------------------------------------------------- state utils
@@ -712,6 +806,25 @@ export class GameView {
 
   // ------------------------------------------------------------------ UI sync
 
+  private applyShortcutHints(): void {
+    const label = (action: ShortcutAction) => formatBinding(this.shortcuts[action]);
+    this.toolbar.setShortcutLabels({
+      select: label('select'),
+      pen: label('pen'),
+      eraser: label('eraser'),
+      eyedropper: label('eyedropper'),
+      color: label('color'),
+      size: label('size'),
+      undo: label('undo'),
+      redo: label('redo'),
+      finish: label('finish'),
+    });
+    this.playback.setShortcutLabels(label('prev'), label('next'));
+    this.settingsBtn.title = `Settings (${label('settings')})`;
+    this.titleMuralBtn.title = `Mural (${label('mural')})`;
+    this.finishTopBtn.title = `Finish drawing so others can see it (${label('finish')})`;
+  }
+
   private updateUI(): void {
     if (this.destroyed) return;
     if (!this.meta) {
@@ -731,10 +844,13 @@ export class GameView {
         totalFrames: 0,
         disabled: true,
       });
+      this.playback.setCompact(false);
       this.playback.setVisible(true);
       this.settingsBtn.style.display = 'none';
       this.titleMuralBtn.disabled = true;
+      this.finishTopBtn.style.display = 'none';
       this.topLeftSep.style.display = 'none';
+      this.bottomBar.classList.remove('camera-mode');
       this.closePresencePopover();
       this.presenceBtn.style.display = 'none';
       return;
@@ -744,12 +860,14 @@ export class GameView {
     const viewingLatest =
       meta.frames.length === 0 ||
       this.viewingFrameIndex === meta.frames.length - 1;
-    const showFinish =
+    const showFinishTop =
       !this.cameraMode &&
+      !this.isShareViewer &&
       viewingLatest &&
       !!open &&
-      open.author_id === this.me.id;
-    const showSettings = !this.cameraMode;
+      open.author_id === this.me.id &&
+      this.canPaint();
+    const showSettings = !this.cameraMode && !this.isShareViewer;
     const drawingAvailable =
       !this.cameraMode &&
       this.canPaint() &&
@@ -763,36 +881,71 @@ export class GameView {
       canRedo: this.canRedoUi(),
       canFinish: this.canFinishUi(),
       canReopen: this.canReopenUi(),
-      showFinish,
+      showFinish: false,
       disabled: false,
       cameraDisabled: this.pendingWrites > 0 || this.blockingOp,
     });
+    this.finishTopBtn.style.display = showFinishTop ? '' : 'none';
+    this.finishTopBtn.disabled = false;
     this.settingsBtn.style.display = showSettings ? '' : 'none';
-    this.titleMuralBtn.disabled =
-      this.cameraMode || this.blockingOp || this.animation !== null;
-    this.topLeftSep.style.display = showSettings ? '' : 'none';
+    this.titleMuralBtn.disabled = this.cameraMode;
+    this.topLeftSep.style.display = this.isShareViewer ? 'none' : '';
+    this.bottomBar.classList.toggle('camera-mode', this.cameraMode);
     this.playback.setVisible(!this.cameraMode);
+    const drawingControlsVisible = !this.cameraMode && drawingAvailable;
+    this.playback.setCompact(drawingControlsVisible);
     this.playback.update({
       currentIndex: this.viewingFrameIndex,
       totalFrames: meta.frames.length,
-      disabled:
-        this.cameraMode || this.blockingOp || this.animation !== null,
+      disabled: this.cameraMode,
     });
     this.updatePresence();
     if (
       this.tool.mode === 'select' &&
       this.selectedSeqs.size > 0 &&
-      !this.selectionDrag
+      !this.selectionDrag &&
+      !this.marqueeDrag
     ) {
       this.updateSelectionOverlay();
     }
+    if (
+      this.syncQueued &&
+      this.pendingWrites === 0 &&
+      !this.blockingOp &&
+      !this.frameStartPromise &&
+      !this.input.isActivelyDrawing() &&
+      !this.animation
+    ) {
+      this.syncQueued = false;
+      this.requestServerSync();
+    }
+  }
+
+  private getViewedFrame(): FrameInfo | null {
+    const meta = this.meta;
+    if (!meta || meta.frames.length === 0) return null;
+    const index =
+      this.viewingFrameIndex >= 0 && this.viewingFrameIndex < meta.frames.length
+        ? this.viewingFrameIndex
+        : meta.frames.length - 1;
+    return meta.frames[index] ?? null;
   }
 
   private updatePresence(): void {
     if (this.destroyed) return;
     const open = this.getOpenFrame();
-    const ownDrawableFrame = open?.author_id === this.me.id && this.canPaint();
-    if (!open || ownDrawableFrame || this.cameraMode) {
+    const ownDrawableFrame =
+      open?.author_id === this.me.id &&
+      this.canPaint() &&
+      this.isViewingLatest();
+    if (this.cameraMode || this.mosaic.isOpen() || ownDrawableFrame) {
+      this.presenceBtn.style.display = 'none';
+      this.presenceBtn.innerHTML = '';
+      this.closePresencePopover();
+      return;
+    }
+    const frame = open ? null : this.getViewedFrame();
+    if (!open && !frame) {
       this.presenceBtn.style.display = 'none';
       this.presenceBtn.innerHTML = '';
       this.closePresencePopover();
@@ -800,33 +953,40 @@ export class GameView {
     }
     this.presenceBtn.innerHTML = '';
     const icon = el('span', 'presence-icon');
-    icon.innerHTML = iconMarkup('pen', 14);
-    const name = el('span', 'presence-name', open.author_username);
-    const verb = el('span', 'presence-verb', ' is drawing');
+    icon.innerHTML = iconMarkup(open ? 'pen' : 'user', 14);
+    const author = open ? open.author_username : frame!.author_username;
+    const name = el('span', 'presence-name', author);
+    const verb = el(
+      'span',
+      'presence-verb',
+      open ? ' is drawing' : ' finished',
+    );
     const chevron = el('span', 'presence-chevron');
     chevron.innerHTML = iconMarkup('chevron-down', 13);
     this.presenceBtn.appendChild(icon);
     this.presenceBtn.appendChild(name);
     this.presenceBtn.appendChild(verb);
     this.presenceBtn.appendChild(chevron);
-    this.presenceBtn.title = `${open.author_username} is drawing — click for details`;
+    this.presenceBtn.title = open
+      ? `${author} is drawing`
+      : `${author} finished drawing`;
     this.presenceBtn.style.display = '';
     this.presenceBtn.setAttribute('aria-expanded', String(this.presenceOpen));
-    if (this.presenceOpen) this.renderPresencePopover(open);
+    if (this.presenceOpen) this.renderPresencePopover();
   }
 
   private togglePresencePopover(): void {
+    if (this.cameraMode || this.mosaic.isOpen()) return;
     const open = this.getOpenFrame();
-    if (
-      !open ||
-      (open.author_id === this.me.id && this.canPaint()) ||
-      this.cameraMode
-    ) {
-      return;
-    }
+    const ownDrawable =
+      open?.author_id === this.me.id &&
+      this.canPaint() &&
+      this.isViewingLatest();
+    if (ownDrawable) return;
+    if (!open && !this.getViewedFrame()) return;
     this.presenceOpen = !this.presenceOpen;
     this.presenceBtn.setAttribute('aria-expanded', String(this.presenceOpen));
-    if (this.presenceOpen) this.renderPresencePopover(open);
+    if (this.presenceOpen) this.renderPresencePopover();
     else this.presencePopover.style.display = 'none';
   }
 
@@ -850,21 +1010,26 @@ export class GameView {
     this.closePresencePopover();
   };
 
-  private renderPresencePopover(open: FrameInfo): void {
+  private renderPresencePopover(): void {
     this.presencePopover.innerHTML = '';
+    const open = this.getOpenFrame();
+    const frame = open ? null : this.getViewedFrame();
+    if (!open && !frame) return;
+    const author = open ? open.author_username : frame!.author_username;
     const head = el('div', 'presence-popover-head');
     const title = el('div', 'presence-popover-title');
     const icon = el('span', 'presence-icon');
-    icon.innerHTML = iconMarkup('pen', 15);
+    icon.innerHTML = iconMarkup(open ? 'pen' : 'user', 15);
     title.appendChild(icon);
-    title.appendChild(el('span', '', `${open.author_username} is drawing`));
+    title.appendChild(
+      el('span', '', open ? `${author} is drawing` : `${author} finished`),
+    );
     head.appendChild(title);
     const closeBtn = makeIconButton('close', 'Close', 16, 'icon-btn');
     closeBtn.addEventListener('click', () => this.closePresencePopover());
     head.appendChild(closeBtn);
     this.presencePopover.appendChild(head);
 
-    const started = open.started_at > 0 ? open.started_at : open.updated_at;
     const details = el('div', 'presence-details');
     const addRow = (label: string, value: string) => {
       const row = el('div', 'presence-detail-row');
@@ -872,24 +1037,57 @@ export class GameView {
       row.appendChild(el('span', 'presence-detail-value', value));
       details.appendChild(row);
     };
-    addRow('Started', `${formatRelativeTime(started)} (${formatClock(started)})`);
-    addRow(
-      'Last update',
-      `${formatRelativeTime(open.updated_at)} (${formatClock(open.updated_at)})`,
-    );
+    if (open) {
+      const started = open.started_at > 0 ? open.started_at : open.updated_at;
+      addRow('Started', `${formatRelativeTime(started)} (${formatClock(started)})`);
+      addRow(
+        'Last update',
+        `${formatRelativeTime(open.updated_at)} (${formatClock(open.updated_at)})`,
+      );
+    } else if (frame) {
+      const started = frame.started_at > 0 ? frame.started_at : frame.updated_at;
+      addRow('Started', `${formatRelativeTime(started)} (${formatClock(started)})`);
+      addRow(
+        'Finished',
+        `${formatRelativeTime(frame.updated_at)} (${formatClock(frame.updated_at)})`,
+      );
+    }
     this.presencePopover.appendChild(details);
 
-    if (this.meta && (this.meta.is_host || this.me.is_root)) {
-      const forceBtn = el('button', 'tool-btn danger presence-force-btn', 'Finish current drawing');
-      forceBtn.type = 'button';
-      forceBtn.addEventListener('click', () => {
-        void this.forceFinishCurrent(forceBtn);
-      });
-      this.presencePopover.appendChild(forceBtn);
-    } else {
-      this.presencePopover.appendChild(
-        el('div', 'muted-text presence-note', 'Drawing is locked until it is finished.'),
+    if (open) {
+      if (this.meta && (this.meta.is_host || this.me.is_root)) {
+        const forceBtn = el(
+          'button',
+          'tool-btn danger presence-force-btn',
+          'Finish current drawing',
+        );
+        forceBtn.type = 'button';
+        forceBtn.addEventListener('click', () => {
+          void this.forceFinishCurrent(forceBtn);
+        });
+        this.presencePopover.appendChild(forceBtn);
+      } else {
+        this.presencePopover.appendChild(
+          el(
+            'div',
+            'muted-text presence-note',
+            'Drawing is locked until it is finished.',
+          ),
+        );
+      }
+    } else if (this.canReopenUi()) {
+      const editBtn = el(
+        'button',
+        'tool-btn primary presence-edit-btn',
+        'Edit last drawing',
       );
+      editBtn.type = 'button';
+      editBtn.disabled = !this.canReopenNow();
+      editBtn.addEventListener('click', () => {
+        this.closePresencePopover();
+        void this.performReopen();
+      });
+      this.presencePopover.appendChild(editBtn);
     }
     this.presencePopover.style.display = '';
   }
@@ -905,14 +1103,17 @@ export class GameView {
   private async pollInternal(force = false): Promise<void> {
     if (this.destroyed || !this.meta) return;
     if (this.pendingWrites > 0 || this.blockingOp || this.frameStartPromise) {
+      this.syncQueued = true;
       return;
     }
     if (
       !force &&
       (this.input.isActivelyDrawing() || this.animation !== null)
     ) {
+      this.syncQueued = true;
       return;
     }
+    this.syncQueued = false;
     try {
       const oldRevision = this.revision;
       const newMeta = await this.api.getMeta(this.gameId);
@@ -996,6 +1197,8 @@ export class GameView {
             cam_x: 0,
             cam_y: 0,
             cam_zoom: 1,
+            cam_w: 0,
+            cam_h: 0,
             started_at: Math.floor(Date.now() / 1000),
             updated_at: Math.floor(Date.now() / 1000),
           };
@@ -1204,6 +1407,42 @@ export class GameView {
     }
   }
 
+  private async abandonEmptyFrame(): Promise<void> {
+    if (this.frameStartPromise) {
+      await this.frameStartPromise.catch(() => false);
+    }
+    if (this.destroyed) return;
+    const open = this.getOpenFrame();
+    if (!open || open.author_id !== this.me.id) return;
+    if (this.pendingWrites > 0) return;
+    if (open.end_seq > this.prevFrameEnd(open)) return;
+    try {
+      const cam = {
+        cam_x: this.engine.camera.x,
+        cam_y: this.engine.camera.y,
+        cam_zoom: this.engine.camera.zoom,
+        cam_w: 0,
+        cam_h: 0,
+      };
+      const res = await this.api.finishFrame(this.gameId, cam);
+      if (this.destroyed) return;
+      this.revision = res.revision;
+      if (this.meta) {
+        this.meta.revision = res.revision;
+        if (!res.finished) this.removeLocalOpenFrame();
+      }
+      this.saveError = false;
+      this.updateWarning();
+    } catch {
+      // An abandoned gesture should not raise a save warning.
+      return;
+    }
+    if (!this.destroyed) {
+      this.renderCurrent();
+      this.updateUI();
+    }
+  }
+
   private handlePickColor(screenX: number, screenY: number): void {
     if (!this.meta || this.cameraMode) return;
     const picked = this.engine.sampleColor(screenX, screenY);
@@ -1248,15 +1487,9 @@ export class GameView {
   }
 
   private selectableStrokes(): Stroke[] {
-    const open = this.getOpenFrame();
-    if (!open) return [];
-    const prevEnd = this.prevFrameEnd(open);
     const cutoff = this.getCurrentCutoff();
     return this.computeVisibleStrokes(cutoff).filter(
-      (stroke) =>
-        stroke.seq !== undefined &&
-        stroke.seq > prevEnd &&
-        !stroke.pending,
+      (stroke) => stroke.seq !== undefined && !stroke.pending,
     );
   }
 
@@ -1285,7 +1518,9 @@ export class GameView {
     this.selectedSeqs.clear();
     this.selectionBounds = null;
     this.selectionDrag = null;
+    this.marqueeDrag = null;
     this.engine.setSelectionBounds(null);
+    this.engine.setMarqueeBounds(null);
     if (render) this.renderCurrent();
   }
 
@@ -1357,33 +1592,99 @@ export class GameView {
               transformed: base,
               changed: false,
             };
+            this.marqueeDrag = null;
+            this.engine.setMarqueeBounds(null);
             return;
           }
         }
       }
     }
 
-    const world = this.engine.screenToWorld(screenX, screenY);
+    this.selectionDrag = null;
+    this.marqueeDrag = {
+      startSx: screenX,
+      startSy: screenY,
+      currentSx: screenX,
+      currentSy: screenY,
+      append: shift,
+    };
+    this.engine.setMarqueeBounds(null);
+  }
+
+  private updateMarqueePreview(): void {
+    const drag = this.marqueeDrag;
+    if (!drag) return;
+    const width = Math.abs(drag.currentSx - drag.startSx);
+    const height = Math.abs(drag.currentSy - drag.startSy);
+    if (Math.max(width, height) < 3) {
+      this.engine.setMarqueeBounds(null);
+      return;
+    }
+    const minSx = Math.min(drag.startSx, drag.currentSx);
+    const maxSx = Math.max(drag.startSx, drag.currentSx);
+    const minSy = Math.min(drag.startSy, drag.currentSy);
+    const maxSy = Math.max(drag.startSy, drag.currentSy);
+    const a = this.engine.screenToWorld(minSx, minSy);
+    const b = this.engine.screenToWorld(maxSx, maxSy);
+    this.engine.setMarqueeBounds([
+      Math.min(a.x, b.x),
+      Math.min(a.y, b.y),
+      Math.max(a.x, b.x),
+      Math.max(a.y, b.y),
+    ]);
+  }
+
+  private applyMarqueeSelection(
+    drag: NonNullable<GameView['marqueeDrag']>,
+  ): void {
+    const dx = Math.abs(drag.currentSx - drag.startSx);
+    const dy = Math.abs(drag.currentSy - drag.startSy);
+    const visible = this.selectableStrokes();
+    if (Math.max(dx, dy) >= 4) {
+      const a = this.engine.screenToWorld(
+        Math.min(drag.startSx, drag.currentSx),
+        Math.min(drag.startSy, drag.currentSy),
+      );
+      const b = this.engine.screenToWorld(
+        Math.max(drag.startSx, drag.currentSx),
+        Math.max(drag.startSy, drag.currentSy),
+      );
+      const rect: [number, number, number, number] = [
+        Math.min(a.x, b.x),
+        Math.min(a.y, b.y),
+        Math.max(a.x, b.x),
+        Math.max(a.y, b.y),
+      ];
+      if (!drag.append) this.selectedSeqs.clear();
+      for (const stroke of visible) {
+        if (
+          stroke.seq !== undefined &&
+          strokeIntersectsRect(stroke, rect)
+        ) {
+          this.selectedSeqs.add(stroke.seq);
+        }
+      }
+      return;
+    }
+
+    const world = this.engine.screenToWorld(drag.startSx, drag.startSy);
     const hit = findTopHit(
-      this.selectableStrokes(),
+      visible,
       world.x,
       world.y,
       Math.max(7, 8 / this.engine.camera.zoom),
     );
     if (hit && hit.seq !== undefined) {
-      if (shift) {
+      if (drag.append) {
         if (this.selectedSeqs.has(hit.seq)) this.selectedSeqs.delete(hit.seq);
         else this.selectedSeqs.add(hit.seq);
       } else {
         this.selectedSeqs.clear();
         this.selectedSeqs.add(hit.seq);
       }
-    } else if (!shift) {
+    } else if (!drag.append) {
       this.selectedSeqs.clear();
     }
-    this.selectionDrag = null;
-    this.updateSelectionOverlay();
-    this.renderCurrent();
   }
 
   private transformSelectionStroke(
@@ -1427,6 +1728,12 @@ export class GameView {
   }
 
   private handleSelectMove(screenX: number, screenY: number): void {
+    if (this.marqueeDrag) {
+      this.marqueeDrag.currentSx = screenX;
+      this.marqueeDrag.currentSy = screenY;
+      this.updateMarqueePreview();
+      return;
+    }
     const drag = this.selectionDrag;
     if (!drag) return;
     const world = this.engine.screenToWorld(screenX, screenY);
@@ -1467,7 +1774,16 @@ export class GameView {
     this.engine.setSelectionBounds(this.boundsOfStrokes(transformed));
   }
 
-  private handleSelectEnd(): void {
+  private async handleSelectEnd(): Promise<void> {
+    if (this.marqueeDrag) {
+      const marquee = this.marqueeDrag;
+      this.marqueeDrag = null;
+      this.engine.setMarqueeBounds(null);
+      this.applyMarqueeSelection(marquee);
+      this.updateSelectionOverlay();
+      this.renderCurrent();
+      return;
+    }
     const drag = this.selectionDrag;
     if (!drag) return;
     this.selectionDrag = null;
@@ -1475,6 +1791,20 @@ export class GameView {
       this.updateSelectionOverlay();
       this.renderCurrent();
       return;
+    }
+    if (!this.canDrawCanvasNow()) {
+      this.updateSelectionOverlay();
+      this.renderCurrent();
+      return;
+    }
+    if (!this.getOpenFrame()) {
+      const ok = await this.ensureFrameStarted();
+      if (this.destroyed) return;
+      if (!ok) {
+        this.updateSelectionOverlay();
+        this.renderCurrent();
+        return;
+      }
     }
     if (!this.canDrawCanvasNow() || !this.isOwnLatestOpenFrame()) {
       this.updateSelectionOverlay();
@@ -1510,6 +1840,8 @@ export class GameView {
 
   private handleSelectCancel(): void {
     this.selectionDrag = null;
+    this.marqueeDrag = null;
+    this.engine.setMarqueeBounds(null);
     this.updateSelectionOverlay();
     this.renderCurrent();
   }
@@ -1733,7 +2065,16 @@ export class GameView {
 
   private async forceFinishCurrent(btn: HTMLButtonElement): Promise<void> {
     if (!this.meta || this.blockingOp || this.pendingWrites > 0) return;
-    if (!window.confirm('Finish the current drawing now?')) return;
+    if (
+      !(await confirmDialog({
+        title: 'Finish current drawing',
+        message: 'Finish the current player’s drawing now?',
+        confirmLabel: 'Finish drawing',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     btn.disabled = true;
     this.blockingOp = true;
     this.updateUI();
@@ -1764,6 +2105,7 @@ export class GameView {
     if (this.cameraMode || !this.canFinishNow()) return;
     this.clearSelection(false);
     this.closePresencePopover();
+    this.updateViewfinderLayout();
     this.cameraMode = true;
     this.updateUI();
   }
@@ -1786,10 +2128,14 @@ export class GameView {
     this.blockingOp = true;
     this.pendingWrites++;
     try {
+      this.updateViewfinderLayout();
+      const capture = this.captureViewport();
       const cam = {
         cam_x: this.engine.camera.x,
         cam_y: this.engine.camera.y,
         cam_zoom: this.engine.camera.zoom,
+        cam_w: capture.w / this.engine.camera.zoom,
+        cam_h: capture.h / this.engine.camera.zoom,
       };
       const res = await this.api.finishFrame(this.gameId, cam);
       if (this.destroyed) return;
@@ -1805,6 +2151,8 @@ export class GameView {
             frame.cam_x = cam.cam_x;
             frame.cam_y = cam.cam_y;
             frame.cam_zoom = cam.cam_zoom;
+            frame.cam_w = cam.cam_w;
+            frame.cam_h = cam.cam_h;
             frame.updated_at = Math.floor(Date.now() / 1000);
           }
           this.cameraMode = false;
@@ -1939,6 +2287,18 @@ export class GameView {
     anim.rafId = requestAnimationFrame(tick);
   }
 
+  private finishAnimationImmediately(): void {
+    const anim = this.animation;
+    if (!anim) return;
+    cancelAnimationFrame(anim.rafId);
+    this.animation = null;
+    this.engine.setCamera(anim.toCam);
+    this.renderedCutoff = anim.toCutoff;
+    this.engine.setStrokes(
+      this.computeVisibleStrokes(anim.toCutoff, anim.suppressedSeqs),
+    );
+  }
+
   private toggleMural(): void {
     if (!this.meta) return;
     if (this.mosaic.isOpen()) {
@@ -1947,10 +2307,18 @@ export class GameView {
       this.renderCurrent();
       return;
     }
-    if (this.animation) return;
+    if (this.cameraMode) return;
+    if (this.animation) this.finishAnimationImmediately();
+    const capture = this.captureViewport();
+    const zoom = this.engine.camera.zoom > 0 ? this.engine.camera.zoom : 1;
     this.mosaic.show(
       this.meta,
       this.actions,
+      {
+        camera: { ...this.engine.camera },
+        worldWidth: capture.w / zoom,
+        worldHeight: capture.h / zoom,
+      },
       (frameIndex) => {
         this.updateUI();
         this.jumpToFrame(frameIndex, true);
@@ -1964,7 +2332,7 @@ export class GameView {
   }
 
   private openSettings(): void {
-    if (!this.meta) return;
+    if (!this.meta || this.isShareViewer) return;
     this.settings.open(this.gameId, this.meta, this.me);
   }
 
@@ -1972,6 +2340,11 @@ export class GameView {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
+      if (this.mosaic.isOpen() && !this.settings.isOpen()) {
+        e.preventDefault();
+        this.toggleMural();
+        return;
+      }
       if (this.presenceOpen) {
         this.closePresencePopover();
         e.preventDefault();
@@ -2042,7 +2415,18 @@ export class GameView {
         }
         break;
       case 'finish':
-        if (!this.cameraMode && this.canFinishNow()) {
+        if (this.cameraMode) {
+          const open = this.getOpenFrame();
+          if (
+            open &&
+            open.author_id === this.me.id &&
+            !this.blockingOp &&
+            this.pendingWrites === 0
+          ) {
+            e.preventDefault();
+            void this.takePicture();
+          }
+        } else if (this.canFinishNow()) {
           e.preventDefault();
           this.enterCameraMode();
         }
@@ -2066,7 +2450,7 @@ export class GameView {
         }
         break;
       case 'settings':
-        if (!this.cameraMode && !this.mosaic.isOpen()) {
+        if (!this.cameraMode && !this.mosaic.isOpen() && !this.isShareViewer) {
           e.preventDefault();
           this.openSettings();
         }

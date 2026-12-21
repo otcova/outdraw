@@ -116,7 +116,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    println!("House Draw backend listening on http://{addr} (db: {db_path})");
+    println!("Outdraw backend listening on http://{addr} (db: {db_path})");
     if let Err(e) = axum::serve(listener, app).await {
         eprintln!("Server error: {e}");
         std::process::exit(1);

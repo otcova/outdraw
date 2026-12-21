@@ -25,7 +25,10 @@ pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
             if payload.len() != expected {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
-                    format!("Stroke payload length mismatch: expected {expected}, got {}", payload.len()),
+                    format!(
+                        "Stroke payload length mismatch: expected {expected}, got {}",
+                        payload.len()
+                    ),
                 ));
             }
             Ok(())
@@ -58,7 +61,8 @@ pub fn build_actions_stream(
     truncate_to: u32,
     records: &[(i64, u8, Vec<u8>)],
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + records.iter().map(|(_, _, p)| 9 + p.len()).sum::<usize>());
+    let mut out =
+        Vec::with_capacity(8 + records.iter().map(|(_, _, p)| 9 + p.len()).sum::<usize>());
     out.extend_from_slice(&(revision as u32).to_le_bytes());
     out.extend_from_slice(&truncate_to.to_le_bytes());
     for (seq, kind, payload) in records {

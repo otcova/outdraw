@@ -42,6 +42,8 @@ export interface FrameInfo {
   cam_x: number;
   cam_y: number;
   cam_zoom: number;
+  cam_w: number;
+  cam_h: number;
   started_at: number;
   updated_at: number;
 }
@@ -51,6 +53,7 @@ export interface MemberInfo {
   username: string;
   role: 'painter' | 'spectator';
   is_host: boolean;
+  status: 'invited' | 'accepted';
 }
 
 export interface GameMeta {
@@ -61,6 +64,7 @@ export interface GameMeta {
   revision: number;
   last_undo_rev: number;
   show_erased_strokes: boolean;
+  share_token: string;
   members: MemberInfo[];
   frames: FrameInfo[];
 }
@@ -75,11 +79,20 @@ export interface PlayerGame {
   updated_at: number;
 }
 
+export interface PlayerGameInvitation {
+  id: number;
+  title: string;
+  role: 'painter' | 'spectator';
+  host_username: string;
+  updated_at: number;
+}
+
 export interface Me {
   id: number;
   username: string;
   is_root: boolean;
   games: PlayerGame[];
+  invitations: PlayerGameInvitation[];
 }
 
 export interface PlayerListItem {

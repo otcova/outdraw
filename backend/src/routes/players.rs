@@ -8,11 +8,15 @@ use serde_json::json;
 use crate::auth::{authenticate, generate_token};
 use crate::error::ApiError;
 use crate::models::{
-    CreatePlayerReq, CreatePlayerResp, MeResp, PlayerGame, PlayerListItem, RotateTokenResp,
+    CreatePlayerReq, CreatePlayerResp, MeResp, PatchPlayerReq, PlayerGame, PlayerGameInvitation,
+    PlayerListItem, RotateTokenResp,
 };
 use crate::AppState;
 
-pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<MeResp>, ApiError> {
+pub async fn me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<MeResp>, ApiError> {
     let conn = state.lock()?;
     let player = authenticate(&conn, &headers)?;
 
@@ -28,7 +32,7 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
                MAX(g.created_at, COALESCE((SELECT MAX(f.updated_at) FROM frames f WHERE f.game_id = g.id), 0)) AS updated_at
           FROM games g
           JOIN game_memberships m ON m.game_id = g.id
-         WHERE m.player_id = ?1
+         WHERE m.player_id = ?1 AND m.status = 'accepted'
          ORDER BY updated_at DESC, g.id DESC
         "#,
     )?;
@@ -48,11 +52,37 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
         games.push(row?);
     }
 
+    let mut invite_stmt = conn.prepare(
+        r#"
+        SELECT g.id, g.title, m.role, hp.username,
+               MAX(g.created_at, COALESCE((SELECT MAX(f.updated_at) FROM frames f WHERE f.game_id = g.id), 0)) AS updated_at
+          FROM game_memberships m
+          JOIN games g ON g.id = m.game_id
+          JOIN players hp ON hp.id = g.host_player_id
+         WHERE m.player_id = ?1 AND m.status = 'invited'
+         ORDER BY updated_at DESC, g.id DESC
+        "#,
+    )?;
+    let invite_rows = invite_stmt.query_map([player.id], |row| {
+        Ok(PlayerGameInvitation {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            role: row.get(2)?,
+            host_username: row.get(3)?,
+            updated_at: row.get(4)?,
+        })
+    })?;
+    let mut invitations = Vec::new();
+    for row in invite_rows {
+        invitations.push(row?);
+    }
+
     Ok(Json(MeResp {
         id: player.id,
         username: player.username,
         is_root: player.is_root,
         games,
+        invitations,
     }))
 }
 
@@ -68,7 +98,10 @@ pub async fn create_player(
     }
     let username = req.username.trim().to_string();
     if username.is_empty() {
-        return Err(ApiError::bad_request("invalid_username", "Username cannot be empty"));
+        return Err(ApiError::bad_request(
+            "invalid_username",
+            "Username cannot be empty",
+        ));
     }
     let token = generate_token();
     conn.execute(
@@ -89,7 +122,48 @@ pub async fn create_player(
         username,
         secret_token: token,
     };
+    state.notify_global("players");
     Ok((StatusCode::CREATED, Json(resp)).into_response())
+}
+
+pub async fn patch_player(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(req): Json<PatchPlayerReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let conn = state.lock()?;
+    let actor = authenticate(&conn, &headers)?;
+    if !actor.is_root && actor.id != id {
+        return Err(ApiError::forbidden("You can only change your own username"));
+    }
+    let username = req.username.unwrap_or_default().trim().to_string();
+    if username.is_empty() {
+        return Err(ApiError::bad_request(
+            "invalid_username",
+            "Username cannot be empty",
+        ));
+    }
+    let exists: Option<i64> = conn
+        .query_row("SELECT id FROM players WHERE id = ?1", [id], |r| r.get(0))
+        .optional()?;
+    if exists.is_none() {
+        return Err(ApiError::not_found("player_not_found", "Player not found"));
+    }
+    conn.execute(
+        "UPDATE players SET username = ?1 WHERE id = ?2",
+        rusqlite::params![username, id],
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(err, _)
+            if err.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            ApiError::conflict("username_exists", "Username already exists")
+        }
+        other => ApiError::from(other),
+    })?;
+    state.notify_global("players");
+    Ok(Json(json!({"id": id, "username": username})))
 }
 
 pub async fn list_players(
@@ -101,9 +175,8 @@ pub async fn list_players(
     if !actor.is_root {
         return Err(ApiError::forbidden("Root access required"));
     }
-    let mut stmt = conn.prepare(
-        "SELECT id, username, is_root, secret_token FROM players ORDER BY id ASC",
-    )?;
+    let mut stmt =
+        conn.prepare("SELECT id, username, is_root, secret_token FROM players ORDER BY id ASC")?;
     let rows = stmt.query_map([], |row| {
         Ok(PlayerListItem {
             id: row.get(0)?,
@@ -142,6 +215,7 @@ pub async fn rotate_token(
         "UPDATE players SET secret_token = ?1 WHERE id = ?2",
         rusqlite::params![token, id],
     )?;
+    state.notify_global("players");
     Ok(Json(RotateTokenResp {
         id,
         secret_token: token,

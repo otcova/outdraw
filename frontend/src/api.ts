@@ -19,6 +19,18 @@ export class ApiError extends Error {
   }
 }
 
+export function apiErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.isNetwork) return err.message;
+    return err.message || err.code;
+  }
+  if (err instanceof TypeError) {
+    return 'Cannot reach the server. Check your connection and try again.';
+  }
+  if (err instanceof Error) return err.message;
+  return 'Something went wrong';
+}
+
 const DEFAULT_API_BASE =
   typeof __API_URL__ === 'string' && __API_URL__
     ? __API_URL__
@@ -27,10 +39,26 @@ const DEFAULT_API_BASE =
 export class ApiClient {
   private baseUrl: string;
   private token: string;
+  private shareMode: boolean;
+  private apiBase: string;
 
-  constructor(token: string, baseUrl: string = DEFAULT_API_BASE) {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
+  constructor(
+    token: string,
+    baseUrl: string = DEFAULT_API_BASE,
+    shareMode = false,
+  ) {
+    this.apiBase = baseUrl.replace(/\/+$/, '');
+    this.baseUrl = this.apiBase;
     this.token = token;
+    this.shareMode = shareMode;
+  }
+
+  static async resolveShare(
+    token: string,
+    baseUrl: string = DEFAULT_API_BASE,
+  ): Promise<GameMeta> {
+    const client = new ApiClient(token, baseUrl, true);
+    return client.getMeta(0);
   }
 
   setToken(token: string) {
@@ -39,6 +67,11 @@ export class ApiClient {
 
   getToken(): string {
     return this.token;
+  }
+
+  getWebSocketUrl(): string {
+    const wsBase = this.apiBase.replace(/^http/, 'ws');
+    return `${wsBase}/api/ws?token=${encodeURIComponent(this.token)}`;
   }
 
   private async raw(
@@ -67,10 +100,8 @@ export class ApiClient {
         0,
         isAbort ? 'timeout' : 'network_error',
         isAbort
-          ? 'Request timed out'
-          : err instanceof Error
-            ? err.message
-            : 'Network error',
+          ? 'The server took too long to respond. Try again.'
+          : 'Cannot reach the server. Check your connection and try again.',
         true,
       );
     } finally {
@@ -127,6 +158,14 @@ export class ApiClient {
     return this.json<PlayerListItem[]>('GET', '/api/players');
   }
 
+  async patchPlayer(id: number, username: string) {
+    return this.json<{ id: number; username: string }>(
+      'PATCH',
+      `/api/players/${id}`,
+      { username },
+    );
+  }
+
   async rotateToken(id: number) {
     return this.json<{ id: number; secret_token: string }>(
       'POST',
@@ -150,6 +189,7 @@ export class ApiClient {
       title?: string;
       host_player_id?: number;
       show_erased_strokes?: boolean;
+      rotate_share_token?: boolean;
     },
   ) {
     return this.json<{
@@ -157,6 +197,7 @@ export class ApiClient {
       title: string;
       host_player_id: number;
       show_erased_strokes: boolean;
+      share_token?: string;
     }>(
       'PATCH',
       `/api/games/${id}`,
@@ -187,6 +228,14 @@ export class ApiClient {
     });
   }
 
+  async acceptInvitation(gameId: number): Promise<void> {
+    await this.json<void>('POST', `/api/games/${gameId}/invitations/accept`);
+  }
+
+  async declineInvitation(gameId: number): Promise<void> {
+    await this.json<void>('POST', `/api/games/${gameId}/invitations/decline`);
+  }
+
   async removeMember(gameId: number, playerId: number): Promise<void> {
     await this.json<void>(
       'DELETE',
@@ -195,6 +244,12 @@ export class ApiClient {
   }
 
   async getMeta(gameId: number): Promise<GameMeta> {
+    if (this.shareMode) {
+      return this.json<GameMeta>(
+        'GET',
+        `/api/shares/${encodeURIComponent(this.token)}/meta`,
+      );
+    }
     return this.json<GameMeta>('GET', `/api/games/${gameId}/meta`);
   }
 
@@ -203,10 +258,10 @@ export class ApiClient {
     afterSeq: number,
     clientRev: number,
   ): Promise<ArrayBuffer> {
-    const resp = await this.raw(
-      'GET',
-      `/api/games/${gameId}/actions?after_seq=${afterSeq}&client_rev=${clientRev}`,
-    );
+    const url = this.shareMode
+      ? `/api/shares/${encodeURIComponent(this.token)}/actions?after_seq=${afterSeq}&client_rev=${clientRev}`
+      : `/api/games/${gameId}/actions?after_seq=${afterSeq}&client_rev=${clientRev}`;
+    const resp = await this.raw('GET', url);
     return resp.arrayBuffer();
   }
 
@@ -245,7 +300,13 @@ export class ApiClient {
 
   async finishFrame(
     gameId: number,
-    cam: { cam_x: number; cam_y: number; cam_zoom: number },
+    cam: {
+      cam_x: number;
+      cam_y: number;
+      cam_zoom: number;
+      cam_w?: number;
+      cam_h?: number;
+    },
   ) {
     return this.json<{
       finished: boolean;

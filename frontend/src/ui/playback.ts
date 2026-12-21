@@ -19,6 +19,8 @@ export class PlaybackController {
   private prevBtn: HTMLButtonElement;
   private nextBtn: HTMLButtonElement;
   private label: HTMLSpanElement;
+  private prevShortcut = '';
+  private nextShortcut = '';
 
   constructor(root: HTMLElement, callbacks: PlaybackCallbacks) {
     this.root = root;
@@ -29,7 +31,7 @@ export class PlaybackController {
 
     this.prevBtn = makeIconButton(
       'chevron-left',
-      'Previous drawing (←)',
+      'Previous drawing',
       20,
       'playback-btn icon-only',
     );
@@ -40,7 +42,7 @@ export class PlaybackController {
 
     this.nextBtn = makeIconButton(
       'chevron-right',
-      'Next drawing (→)',
+      'Next drawing',
       20,
       'playback-btn icon-only',
     );
@@ -48,6 +50,18 @@ export class PlaybackController {
 
     this.prevBtn.addEventListener('click', () => this.callbacks.onPrev());
     this.nextBtn.addEventListener('click', () => this.callbacks.onNext());
+  }
+
+  setCompact(compact: boolean): void {
+    this.label.style.display = compact ? 'none' : '';
+    this.nextBtn.style.display = compact ? 'none' : '';
+  }
+
+  setShortcutLabels(prev: string, next: string): void {
+    this.prevShortcut = prev;
+    this.nextShortcut = next;
+    this.prevBtn.title = prev ? `Previous drawing (${prev})` : 'Previous drawing';
+    this.nextBtn.title = next ? `Next drawing (${next})` : 'Next drawing';
   }
 
   update(state: PlaybackState): void {

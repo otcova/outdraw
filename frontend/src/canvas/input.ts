@@ -71,6 +71,7 @@ export class InputController {
   private strokeLastTime = 0;
   private strokeLastScreen = { x: 0, y: 0 };
   private smoothedSpeed: number | null = null;
+  private strokeStartNotified = false;
 
   private erasePointerId: number | null = null;
   private eraseLastScreen = { x: 0, y: 0 };
@@ -128,6 +129,7 @@ export class InputController {
     if (this.mode === 'stroke') {
       this.activeStroke = null;
       this.strokePointerId = null;
+      this.strokeStartNotified = false;
       this.engine.setPreview(null);
       this.mode = 'idle';
       this.callbacks.onCancelStroke?.();
@@ -219,6 +221,7 @@ export class InputController {
       if (this.mode === 'stroke') {
         this.activeStroke = null;
         this.strokePointerId = null;
+        this.strokeStartNotified = false;
         this.engine.setPreview(null);
         this.callbacks.onCancelStroke?.();
       }
@@ -290,7 +293,7 @@ export class InputController {
 
     this.mode = 'stroke';
     this.strokePointerId = e.pointerId;
-    this.callbacks.onStrokeStart();
+    this.strokeStartNotified = false;
     const world = this.engine.screenToWorld(sx, sy);
     const initialWidthScale = tool.penType === 1 ? 96 : 128;
     const stroke: Stroke = {
@@ -332,6 +335,10 @@ export class InputController {
     const point: StrokePoint = { x: world.x, y: world.y, widthScale };
     stroke.points.push(point);
     stroke.bbox = computeStrokeBBox(stroke);
+    if (!this.strokeStartNotified) {
+      this.strokeStartNotified = true;
+      this.callbacks.onStrokeStart();
+    }
     this.engine.setPreview(stroke);
     this.strokeLastTime = now;
     this.strokeLastScreen = { x: sx, y: sy };
@@ -412,6 +419,7 @@ export class InputController {
     const stroke = this.activeStroke;
     this.activeStroke = null;
     this.strokePointerId = null;
+    this.strokeStartNotified = false;
     this.engine.setPreview(null);
     if (!stroke || !commit) {
       this.callbacks.onCancelStroke?.();

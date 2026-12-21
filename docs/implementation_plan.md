@@ -1,4 +1,4 @@
-# Collaborative House Drawing Game — Implementation Plan
+# Outdraw Collaborative Drawing Game — Implementation Plan
 
 ## 0. Tech Stack
 

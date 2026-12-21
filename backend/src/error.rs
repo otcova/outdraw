@@ -40,7 +40,11 @@ impl ApiError {
     }
 
     pub fn internal(message: impl Into<String>) -> Self {
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", Some(message.into()))
+        Self::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal_error",
+            Some(message.into()),
+        )
     }
 }
 
@@ -58,8 +62,13 @@ impl IntoResponse for ApiError {
 impl From<rusqlite::Error> for ApiError {
     fn from(err: rusqlite::Error) -> Self {
         match err {
-            rusqlite::Error::SqliteFailure(e, ref msg) if e.code == rusqlite::ErrorCode::ConstraintViolation => {
-                ApiError::conflict("constraint_violation", msg.clone().unwrap_or_else(|| "Conflict".to_string()))
+            rusqlite::Error::SqliteFailure(e, ref msg)
+                if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                ApiError::conflict(
+                    "constraint_violation",
+                    msg.clone().unwrap_or_else(|| "Conflict".to_string()),
+                )
             }
             other => ApiError::internal(other.to_string()),
         }

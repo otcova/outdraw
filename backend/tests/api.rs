@@ -145,6 +145,18 @@ async fn invite(app: &Router, host_token: &str, game_id: i64, username: &str, ro
     body
 }
 
+async fn accept_invitation(app: &Router, game_id: i64, token: &str) {
+    let (status, body) = request_json(
+        app,
+        Method::POST,
+        &format!("/api/games/{game_id}/invitations/accept"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
 #[test]
 fn init_root_creates_22_char_token_and_is_idempotent() {
     let tmp = std::env::temp_dir().join(format!("house-draw-test-{}.db", std::process::id()));
@@ -240,6 +252,7 @@ async fn frame_locking_conflict_and_idempotent_start() {
     let game_id = create_game(&app, &root_token, "Tower War").await;
     let (_, bob_token) = create_player(&app, &root_token, "bob").await;
     invite(&app, &root_token, game_id, "bob", "painter").await;
+    accept_invitation(&app, game_id, &bob_token).await;
 
     let (status, body) = request_json(
         &app,
@@ -364,6 +377,7 @@ async fn undo_to_empty_frame_auto_deletes_and_releases_lock() {
     let game_id = create_game(&app, &root_token, "House").await;
     let (_, bob_token) = create_player(&app, &root_token, "bob").await;
     invite(&app, &root_token, game_id, "bob", "painter").await;
+    accept_invitation(&app, game_id, &bob_token).await;
     let start = format!("/api/games/{game_id}/frames/start");
     let actions_path = format!("/api/games/{game_id}/actions");
     let undo_path = format!("/api/games/{game_id}/undo");
@@ -525,6 +539,7 @@ async fn meta_force_finish_reopen_and_invite_permissions() {
     let (spectator_id, spectator_token) = create_player(&app, &root_token, "spec").await;
     let _ = spectator_id;
     invite(&app, &root_token, game_id, "spec", "spectator").await;
+    accept_invitation(&app, game_id, &spectator_token).await;
 
     // Non-existent username without create_if_missing returns user_not_found.
     let (status, body) = request_json(
@@ -613,4 +628,280 @@ async fn meta_force_finish_reopen_and_invite_permissions() {
     assert!(meta["frames"][0]["started_at"].as_i64().unwrap_or(0) > 0);
     assert_eq!(meta["members"][0]["id"], root_id);
     assert_eq!(meta["frames"][0]["cam_x"], 0.0);
+}
+
+#[tokio::test]
+async fn invitations_require_acceptance_and_created_players_cleanup() {
+    let (app, _, root_token) = test_app();
+    let game_id = create_game(&app, &root_token, "House Rules").await;
+    let (alice_id, alice_token) = create_player(&app, &root_token, "alice").await;
+    let (bob_id, bob_token) = create_player(&app, &root_token, "bob").await;
+
+    // Existing player receives an invitation rather than immediate membership.
+    let (status, inv) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/invite"),
+        Some(&root_token),
+        Some(json!({"username": "alice", "role": "painter", "create_if_missing": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{inv}");
+    assert_eq!(inv["created"], false);
+
+    let (_, me) = request_json(&app, Method::GET, "/api/me", Some(&alice_token), None).await;
+    assert_eq!(me["games"].as_array().unwrap().len(), 0);
+    assert_eq!(me["invitations"][0]["id"], game_id);
+    assert_eq!(me["invitations"][0]["host_username"], "root");
+
+    // Pending invitee cannot enter the game before accepting.
+    let (status, _) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/games/{game_id}/meta"),
+        Some(&alice_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    accept_invitation(&app, game_id, &alice_token).await;
+    let (_, me) = request_json(&app, Method::GET, "/api/me", Some(&alice_token), None).await;
+    assert_eq!(me["games"][0]["id"], game_id);
+    assert_eq!(me["invitations"].as_array().unwrap().len(), 0);
+    let (status, _) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/games/{game_id}/meta"),
+        Some(&alice_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Another existing player can decline and is removed from memberships.
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/invite"),
+        Some(&root_token),
+        Some(json!({"username": "bob", "role": "spectator", "create_if_missing": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/invitations/decline"),
+        Some(&bob_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, me) = request_json(&app, Method::GET, "/api/me", Some(&bob_token), None).await;
+    assert_eq!(me["invitations"].as_array().unwrap().len(), 0);
+    let (_, meta) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/games/{game_id}/meta"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    assert!(meta["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| m["id"] != bob_id));
+    let _ = alice_id;
+
+    // Player can rename themselves, and conflicts are reported.
+    let (status, body) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/players/{alice_id}"),
+        Some(&alice_token),
+        Some(json!({"username": "alice-renamed"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["username"], "alice-renamed");
+    let (status, _) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/players/{alice_id}"),
+        Some(&alice_token),
+        Some(json!({"username": "bob"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // A player created by this game, with no drawings and no other game, is
+    // removed together with the membership so the username can be reused.
+    let (status, created) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/invite"),
+        Some(&root_token),
+        Some(json!({"username": "newcomer", "role": "painter", "create_if_missing": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let newcomer_id = created["player_id"].as_i64().unwrap();
+    let (status, _) = request_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/games/{game_id}/members/{newcomer_id}"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, players) =
+        request_json(&app, Method::GET, "/api/players", Some(&root_token), None).await;
+    assert!(players
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| p["username"] != "newcomer"));
+    let (status, recreated) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/invite"),
+        Some(&root_token),
+        Some(json!({"username": "newcomer", "role": "painter", "create_if_missing": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{recreated}");
+    assert_ne!(recreated["player_id"], newcomer_id);
+}
+
+#[tokio::test]
+async fn spectator_share_link_is_read_only_and_rotates_with_saved_crop() {
+    let (app, _, root_token) = test_app();
+    let game_id = create_game(&app, &root_token, "Shared Story").await;
+
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/start"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/actions"),
+        Some(&root_token),
+        Some(stroke_action_body(12.0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, finished) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/finish"),
+        Some(&root_token),
+        Some(json!({
+            "cam_x": 10.0,
+            "cam_y": -5.0,
+            "cam_zoom": 2.0,
+            "cam_w": 480.0,
+            "cam_h": 320.0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{finished}");
+
+    let (status, meta) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/games/{game_id}/meta"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(meta["frames"][0]["cam_w"], 480.0);
+    assert_eq!(meta["frames"][0]["cam_h"], 320.0);
+    let share_token = meta["share_token"].as_str().unwrap().to_string();
+    assert_eq!(share_token.len(), 22);
+
+    // Anyone with the generic share token can read meta and actions as spectator.
+    let (status, share_meta) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/shares/{share_token}/meta"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{share_meta}");
+    assert_eq!(share_meta["title"], "Shared Story");
+    assert_eq!(share_meta["role"], "spectator");
+    assert_eq!(share_meta["is_host"], false);
+    let (status, stream) = request(
+        &app,
+        Method::GET,
+        &format!("/api/shares/{share_token}/actions?after_seq=0&client_rev=0"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, records) = parse_actions_stream(&stream);
+    assert_eq!(records.len(), 1);
+
+    // Share token cannot write actions or open settings-only mutation routes.
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/actions"),
+        Some(&share_token),
+        Some(stroke_action_body(1.0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&share_token),
+        Some(json!({"title": "Nope"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Host can rotate the spectator link; the old one stops working.
+    let (status, patched) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&root_token),
+        Some(json!({"rotate_share_token": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let new_share = patched["share_token"].as_str().unwrap().to_string();
+    assert_ne!(new_share, share_token);
+    let (status, _) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/shares/{share_token}/meta"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/shares/{new_share}/meta"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

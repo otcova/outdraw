@@ -9,7 +9,7 @@ import {
   encodeStroke,
 } from '../src/binary.ts';
 import { simplifyRDP, speedToWidthScale } from '../src/canvas/simplify.ts';
-import { findTopHit, hitTestStroke } from '../src/canvas/hitTest.ts';
+import { findTopHit, hitTestStroke, strokeIntersectsRect } from '../src/canvas/hitTest.ts';
 
 function makeStroke(points, overrides = {}) {
   const stroke = {
@@ -162,4 +162,23 @@ test('hit testing finds topmost stroke near segment and respects eraser radius',
   assert.equal(hitTestStroke(a, 50, 10, 12), true);
   assert.equal(findTopHit([a, b], 50, 20, 2)?.seq, 1);
   assert.equal(findTopHit([a, b], 50, 0, 2)?.seq, 0);
+});
+
+
+test('rectangle selection uses stroke geometry instead of only bbox overlap', () => {
+  // Diagonal stroke from (0,0) to (100,100): its bbox covers the top-right
+  // corner (80,0)-(100,20), but the curve itself stays far from that corner.
+  const diagonal = makeStroke([
+    { x: 0, y: 0, widthScale: 128 },
+    { x: 100, y: 100, widthScale: 128 },
+  ]);
+  assert.equal(strokeIntersectsRect(diagonal, [80, 0, 100, 20]), false);
+  assert.equal(strokeIntersectsRect(diagonal, [40, 40, 60, 60]), true);
+  assert.equal(strokeIntersectsRect(diagonal, [90, 10, 110, 30]), false);
+  // A segment crossing a thin rectangle is selected even when no endpoint is inside.
+  assert.equal(strokeIntersectsRect(diagonal, [10, 45, 90, 55]), true);
+  // Single-point dots respect their radius.
+  const dot = makeStroke([{ x: 50, y: 50, widthScale: 128 }], { baseWidth: 16 });
+  assert.equal(strokeIntersectsRect(dot, [58, 40, 70, 60]), true);
+  assert.equal(strokeIntersectsRect(dot, [62, 40, 70, 60]), false);
 });

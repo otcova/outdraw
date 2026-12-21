@@ -7,6 +7,8 @@ pub mod routes;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use tokio::sync::broadcast;
+
 use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderValue, Method, StatusCode};
 use axum::Router;
@@ -19,12 +21,15 @@ use crate::error::ApiError;
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Mutex<Connection>>,
+    pub events: broadcast::Sender<String>,
 }
 
 impl AppState {
     pub fn new(conn: Connection) -> Self {
+        let (events, _) = broadcast::channel(256);
         Self {
             db: Arc::new(Mutex::new(conn)),
+            events,
         }
     }
 
@@ -32,6 +37,18 @@ impl AppState {
         self.db
             .lock()
             .map_err(|_| ApiError::internal("Database lock poisoned"))
+    }
+
+    pub fn notify_game(&self, game_id: i64) {
+        let _ = self
+            .events
+            .send(serde_json::json!({"type": "game", "game_id": game_id}).to_string());
+    }
+
+    pub fn notify_global(&self, kind: &str) {
+        let _ = self
+            .events
+            .send(serde_json::json!({"type": kind}).to_string());
     }
 }
 
@@ -46,6 +63,7 @@ pub fn build_app(state: AppState) -> Router {
                 || s.starts_with("http://127.0.0.1:")
                 || s == "http://localhost"
                 || s == "http://127.0.0.1"
+                || s.starts_with("http://192.168.0.29:")
         }))
         .allow_methods([
             Method::GET,
@@ -64,7 +82,10 @@ pub fn build_app(state: AppState) -> Router {
 pub fn init_root(conn: &Connection, username: &str) -> Result<(i64, String, bool), ApiError> {
     let username = username.trim();
     if username.is_empty() {
-        return Err(ApiError::bad_request("invalid_username", "Username cannot be empty"));
+        return Err(ApiError::bad_request(
+            "invalid_username",
+            "Username cannot be empty",
+        ));
     }
     let existing: Option<(i64, String)> = {
         use rusqlite::OptionalExtension;

@@ -10,6 +10,9 @@ export type IconName =
   | 'settings'
   | 'grid'
   | 'layout'
+  | 'user'
+  | 'link'
+  | 'brushes'
   | 'chevron-left'
   | 'chevron-right'
   | 'chevron-down'
@@ -41,6 +44,10 @@ const BODIES: Record<IconName, string> = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   layout:
     '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>',
+  user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  brushes:
+    '<path d="M3 21 12.5 11.5"/><path d="M12.5 11.5 20 4l-4 8z"/><path d="M21 21 11.5 11.5"/><path d="M11.5 11.5 4 4l8 4z"/>',
   'chevron-left': '<path d="m15 18-6-6 6-6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',

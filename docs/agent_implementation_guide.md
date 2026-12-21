@@ -1,4 +1,4 @@
-# Agent Implementation Guide — Collaborative House Drawing Game
+# Agent Implementation Guide — Outdraw Collaborative Drawing Game
 
 > **Read Order:** Before writing any code, read `game_specification.md` (product & UX rules), `implementation_plan.md` (architecture), and this `agent_guide.md` (exact contracts, invariants, and pitfalls).
 

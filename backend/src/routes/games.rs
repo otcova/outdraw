@@ -54,16 +54,18 @@ pub async fn create_game(
         ));
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let share_token = generate_token();
     tx.execute(
-        "INSERT INTO games (title, host_player_id, revision, last_undo_rev, created_at) VALUES (?1, ?2, 0, 0, ?3)",
-        rusqlite::params![title, actor.id, now_ts()],
+        "INSERT INTO games (title, host_player_id, revision, last_undo_rev, share_token, created_at) VALUES (?1, ?2, 0, 0, ?3, ?4)",
+        rusqlite::params![title, actor.id, share_token, now_ts()],
     )?;
     let game_id = tx.last_insert_rowid();
     tx.execute(
-        "INSERT INTO game_memberships (game_id, player_id, role) VALUES (?1, ?2, 'painter')",
+        "INSERT INTO game_memberships (game_id, player_id, role, status) VALUES (?1, ?2, 'painter', 'accepted')",
         rusqlite::params![game_id, actor.id],
     )?;
     tx.commit()?;
+    state.notify_global("games");
     Ok((
         StatusCode::CREATED,
         Json(GameCreatedResp { id: game_id, title }),
@@ -141,6 +143,13 @@ pub async fn patch_game(
         )?;
     }
 
+    if req.rotate_share_token == Some(true) {
+        tx.execute(
+            "UPDATE games SET share_token = ?1 WHERE id = ?2",
+            rusqlite::params![generate_token(), id],
+        )?;
+    }
+
     if let Some(new_host) = req.host_player_id {
         let exists: Option<i64> = tx
             .query_row("SELECT id FROM players WHERE id = ?1", [new_host], |r| {
@@ -154,7 +163,7 @@ pub async fn patch_game(
             "UPDATE games SET host_player_id = ?1 WHERE id = ?2",
             rusqlite::params![new_host, id],
         )?;
-        // Ensure the new host has access to the game.
+        // Ensure the new host has accepted access to the game.
         let is_member: Option<String> = tx
             .query_row(
                 "SELECT role FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
@@ -164,7 +173,12 @@ pub async fn patch_game(
             .optional()?;
         if is_member.is_none() {
             tx.execute(
-                "INSERT INTO game_memberships (game_id, player_id, role) VALUES (?1, ?2, 'painter')",
+                "INSERT INTO game_memberships (game_id, player_id, role, status) VALUES (?1, ?2, 'painter', 'accepted')",
+                rusqlite::params![id, new_host],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE game_memberships SET status = 'accepted' WHERE game_id = ?1 AND player_id = ?2",
                 rusqlite::params![id, new_host],
             )?;
         }
@@ -172,17 +186,20 @@ pub async fn patch_game(
 
     let _ = game.host_player_id;
     tx.commit()?;
+    state.notify_game(id);
 
-    let (title, host_player_id, show_erased_strokes): (String, i64, i64) = conn.query_row(
-        "SELECT title, host_player_id, show_erased_strokes FROM games WHERE id = ?1",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    )?;
+    let (title, host_player_id, show_erased_strokes, share_token): (String, i64, i64, String) =
+        conn.query_row(
+            "SELECT title, host_player_id, show_erased_strokes, COALESCE(share_token, '') FROM games WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
     Ok(Json(json!({
         "id": id,
         "title": title,
         "host_player_id": host_player_id,
-        "show_erased_strokes": show_erased_strokes != 0
+        "show_erased_strokes": show_erased_strokes != 0,
+        "share_token": share_token
     })))
 }
 
@@ -195,8 +212,23 @@ pub async fn delete_game(
     let actor = authenticate(&conn, &headers)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     load_game_for_host(&tx, id, actor.id, actor.is_root)?;
+    tx.execute(
+        r#"
+        DELETE FROM players
+         WHERE created_by_game_id = ?1
+           AND is_root = 0
+           AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.player_id = players.id)
+           AND NOT EXISTS (SELECT 1 FROM frames f WHERE f.author_id = players.id)
+           AND NOT EXISTS (
+               SELECT 1 FROM game_memberships gm
+                WHERE gm.player_id = players.id AND gm.game_id != ?1
+           )
+        "#,
+        [id],
+    )?;
     tx.execute("DELETE FROM games WHERE id = ?1", [id])?;
     tx.commit()?;
+    state.notify_global("games");
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -223,7 +255,7 @@ pub async fn invite(
     }
 
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    load_game_for_host(&tx, id, actor.id, actor.is_root)?;
+    let game = load_game_for_host(&tx, id, actor.id, actor.is_root)?;
 
     let existing: Option<i64> = tx
         .query_row(
@@ -241,22 +273,38 @@ pub async fn invite(
             }
             let token = generate_token();
             tx.execute(
-                "INSERT INTO players (username, secret_token, is_root) VALUES (?1, ?2, 0)",
-                rusqlite::params![username, token],
+                "INSERT INTO players (username, secret_token, is_root, created_by_game_id) VALUES (?1, ?2, 0, ?3)",
+                rusqlite::params![username, token, id],
             )?;
             (tx.last_insert_rowid(), true, Some(token))
         }
     };
 
+    let current_status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
+            rusqlite::params![id, player_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let status = if created
+        || player_id == game.host_player_id
+        || current_status.as_deref() == Some("accepted")
+    {
+        "accepted"
+    } else {
+        "invited"
+    };
     tx.execute(
         r#"
-        INSERT INTO game_memberships (game_id, player_id, role)
-        VALUES (?1, ?2, ?3)
-        ON CONFLICT(game_id, player_id) DO UPDATE SET role = excluded.role
+        INSERT INTO game_memberships (game_id, player_id, role, status)
+        VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT(game_id, player_id) DO UPDATE SET role = excluded.role, status = excluded.status
         "#,
-        rusqlite::params![id, player_id, req.role],
+        rusqlite::params![id, player_id, req.role, status],
     )?;
     tx.commit()?;
+    state.notify_game(id);
 
     let resp = InviteResp {
         player_id,
@@ -291,6 +339,98 @@ pub async fn remove_member(
         "DELETE FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
         rusqlite::params![id, player_id],
     )?;
+    let removable: i64 = tx
+        .query_row(
+            r#"
+        SELECT CASE WHEN
+            p.created_by_game_id = ?1
+            AND p.is_root = 0
+            AND NOT EXISTS (SELECT 1 FROM actions a WHERE a.player_id = p.id)
+            AND NOT EXISTS (SELECT 1 FROM frames f WHERE f.author_id = p.id)
+            AND NOT EXISTS (SELECT 1 FROM game_memberships gm WHERE gm.player_id = p.id)
+        THEN 1 ELSE 0 END
+          FROM players p
+         WHERE p.id = ?2
+        "#,
+            rusqlite::params![id, player_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    if removable != 0 {
+        tx.execute("DELETE FROM players WHERE id = ?1", [player_id])?;
+    }
     tx.commit()?;
+    state.notify_game(id);
+    state.notify_global("players");
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub async fn accept_invitation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let mut conn = state.lock()?;
+    let actor = authenticate(&conn, &headers)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
+            rusqlite::params![id, actor.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        Some("accepted") => {}
+        Some("invited") => {
+            tx.execute(
+                "UPDATE game_memberships SET status = 'accepted' WHERE game_id = ?1 AND player_id = ?2",
+                rusqlite::params![id, actor.id],
+            )?;
+        }
+        _ => {
+            return Err(ApiError::not_found(
+                "invitation_not_found",
+                "Invitation not found",
+            ))
+        }
+    }
+    tx.commit()?;
+    state.notify_game(id);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub async fn decline_invitation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> Result<Response, ApiError> {
+    let mut conn = state.lock()?;
+    let actor = authenticate(&conn, &headers)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let status: Option<String> = tx
+        .query_row(
+            "SELECT status FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
+            rusqlite::params![id, actor.id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match status.as_deref() {
+        Some("invited") => {
+            tx.execute(
+                "DELETE FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
+                rusqlite::params![id, actor.id],
+            )?;
+        }
+        _ => {
+            return Err(ApiError::not_found(
+                "invitation_not_found",
+                "Invitation not found",
+            ))
+        }
+    }
+    tx.commit()?;
+    state.notify_game(id);
     Ok(StatusCode::NO_CONTENT.into_response())
 }

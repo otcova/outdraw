@@ -1,10 +1,11 @@
-import { ApiClient, ApiError } from '../api';
+import { ApiClient, ApiError, apiErrorMessage } from '../api';
 import type { GameMeta, Me, MemberInfo } from '../types';
-import { makeIconButton } from './icons';
+import { makeIconButton, setIcon } from './icons';
 import {
   buildShortcutEditor,
   type ShortcutEditorResult,
 } from './shortcuts';
+import { confirmDialog } from './confirm';
 import { copyText, el, playerUrl } from './utils';
 
 export interface SettingsCallbacks {
@@ -20,9 +21,7 @@ interface Notice {
 }
 
 function errorMessage(err: unknown): string {
-  if (err instanceof ApiError) return err.message || err.code;
-  if (err instanceof Error) return err.message;
-  return 'Something went wrong';
+  return apiErrorMessage(err);
 }
 
 export class SettingsModal {
@@ -38,6 +37,7 @@ export class SettingsModal {
   private notice: Notice | null = null;
   private pendingCreate: { username: string; role: 'painter' | 'spectator' } | null = null;
   private createdInviteLink: string | null = null;
+  private createdLinks = new Map<number, string>();
   private shortcutEditor: ShortcutEditorResult | null = null;
   private onWindowKey = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return;
@@ -160,15 +160,59 @@ export class SettingsModal {
     }
     this.body.appendChild(titleSec);
 
+    // Generic spectator link.
+    const shareSec = el('section', 'modal-section sharing-section');
+    shareSec.appendChild(el('h3', 'section-title', 'Sharing'));
+    const shareUrl = playerUrl(meta.share_token);
+    const shareRow = el('div', 'row');
+    const shareInput = el('input', 'text-input link-input');
+    shareInput.type = 'text';
+    shareInput.readOnly = true;
+    shareInput.value = shareUrl;
+    shareRow.appendChild(shareInput);
+    const shareCopyBtn = makeIconButton(
+      'copy',
+      'Copy spectator link',
+      16,
+      'tool-btn icon-only small',
+    );
+    shareCopyBtn.addEventListener('click', async () => {
+      const ok = await copyText(shareUrl);
+      if (ok) this.flashCopyButton(shareCopyBtn, 'Copy spectator link');
+      else this.showCopyError();
+    });
+    shareRow.appendChild(shareCopyBtn);
+    if (canHost) {
+      const rotateShareBtn = makeIconButton(
+        'key',
+        'Generate a new spectator link',
+        16,
+        'tool-btn icon-only small danger',
+      );
+      rotateShareBtn.addEventListener('click', () => {
+        void this.rotateShareLink(rotateShareBtn);
+      });
+      shareRow.appendChild(rotateShareBtn);
+    }
+    shareSec.appendChild(shareRow);
+    this.body.appendChild(shareSec);
+
     // Members: the invite form is the last item in the members list.
-    const membersSec = el('section', 'modal-section');
+    const membersSec = el('section', 'modal-section members-section');
     membersSec.appendChild(el('h3', 'section-title', 'Members'));
     const memberList = el('div', 'member-list');
-    for (const member of meta.members) {
+    for (let memberIndex = 0; memberIndex < meta.members.length; memberIndex++) {
+      const member = meta.members[memberIndex];
       const row = el('div', 'member-row');
+      if (memberIndex === meta.members.length - 1) {
+        row.classList.add('member-row-last');
+      }
       const info = el('div', 'member-info');
       info.appendChild(el('span', 'member-name', member.username));
       if (member.is_host) info.appendChild(el('span', 'badge host-badge', 'Host'));
+      if (member.status === 'invited') {
+        info.appendChild(el('span', 'badge invited-badge', 'Invited'));
+      }
       row.appendChild(info);
 
       if (canHost) {
@@ -187,9 +231,29 @@ export class SettingsModal {
         });
         controls.appendChild(roleSelect);
 
+        const createdUrl = this.createdLinks.get(member.id);
+        if (createdUrl) {
+          const copyLinkBtn = makeIconButton(
+            'copy',
+            `Copy secret link for ${member.username}`,
+            16,
+            'tool-btn icon-only small',
+          );
+          copyLinkBtn.addEventListener('click', async () => {
+            const ok = await copyText(createdUrl);
+            if (ok) this.flashCopyButton(copyLinkBtn, `Copy secret link for ${member.username}`);
+            else this.showCopyError();
+          });
+          controls.appendChild(copyLinkBtn);
+        }
+
         if (!member.is_host) {
-          const removeBtn = el('button', 'tool-btn danger', 'Remove');
-          removeBtn.type = 'button';
+          const removeBtn = makeIconButton(
+            'trash',
+            `Remove ${member.username}`,
+            16,
+            'tool-btn icon-only small danger',
+          );
           removeBtn.addEventListener('click', () => {
             void this.doRemove(member.id, member.username);
           });
@@ -231,24 +295,24 @@ export class SettingsModal {
       }
 
       if (this.createdInviteLink) {
+        const linkUrl = this.createdInviteLink;
         const linkBox = el('div', 'invite-link-box');
-        linkBox.appendChild(el('div', 'muted-text', 'New player secret link:'));
+        linkBox.appendChild(el('div', 'muted-text', 'New player secret link'));
         const row = el('div', 'row');
         const linkInput = el('input', 'text-input link-input');
         linkInput.type = 'text';
         linkInput.readOnly = true;
-        linkInput.value = this.createdInviteLink;
-        const copyBtn = el('button', 'tool-btn', 'Copy Link');
-        copyBtn.type = 'button';
+        linkInput.value = linkUrl;
+        const copyBtn = makeIconButton(
+          'copy',
+          'Copy secret link',
+          16,
+          'tool-btn icon-only small',
+        );
         copyBtn.addEventListener('click', async () => {
-          const ok = await copyText(this.createdInviteLink || '');
-          this.notice = {
-            text: ok
-              ? 'Secret link copied.'
-              : 'Could not copy automatically — select the link manually.',
-            tone: ok ? 'ok' : 'info',
-          };
-          this.render();
+          const ok = await copyText(linkUrl);
+          if (ok) this.flashCopyButton(copyBtn, 'Copy secret link');
+          else this.showCopyError();
         });
         row.appendChild(linkInput);
         row.appendChild(copyBtn);
@@ -300,7 +364,7 @@ export class SettingsModal {
         el(
           'span',
           'checkbox-row-hint',
-          'Include strokes that were drawn and then erased inside the same drawing during playback animations.',
+          'Include strokes erased within the same drawing.',
         ),
       );
       optionLabel.appendChild(optionText);
@@ -332,6 +396,47 @@ export class SettingsModal {
     });
     shortcutsSec.appendChild(this.shortcutEditor.element);
     this.body.appendChild(shortcutsSec);
+  }
+
+  private flashCopyButton(btn: HTMLButtonElement, title: string): void {
+    setIcon(btn, 'check', 16);
+    btn.title = 'Copied';
+    window.setTimeout(() => {
+      if (btn.isConnected) {
+        setIcon(btn, 'copy', 16);
+        btn.title = title;
+      }
+    }, 1500);
+  }
+
+  private showCopyError(): void {
+    this.notice = {
+      text: 'Copy failed. Select the link manually.',
+      tone: 'error',
+    };
+    this.render();
+  }
+
+  private async rotateShareLink(btn: HTMLButtonElement): Promise<void> {
+    if (
+      !(await confirmDialog({
+        title: 'Generate new spectator link',
+        message: 'The old spectator link will stop working.',
+        confirmLabel: 'Generate New Link',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+    btn.disabled = true;
+    try {
+      await this.api.patchGame(this.gameId, { rotate_share_token: true });
+      this.notice = null;
+      await this.refresh();
+    } catch (err) {
+      this.notice = { text: errorMessage(err), tone: 'error' };
+      this.render();
+    }
   }
 
   private openTransferModal(): void {
@@ -406,7 +511,7 @@ export class SettingsModal {
     btn.disabled = true;
     try {
       await this.api.patchGame(this.gameId, { title: trimmed });
-      this.notice = { text: 'Title updated.', tone: 'ok' };
+      this.notice = null;
       this.callbacks.onTitleUpdated?.(trimmed);
       await this.refresh();
     } catch (err) {
@@ -420,12 +525,7 @@ export class SettingsModal {
       await this.api.patchGame(this.gameId, {
         show_erased_strokes: showErased,
       });
-      this.notice = {
-        text: showErased
-          ? 'Animations will reveal strokes erased within the same drawing.'
-          : 'Animations will skip strokes erased within the same drawing.',
-        tone: 'ok',
-      };
+      this.notice = null;
       await this.refresh();
     } catch (err) {
       this.notice = { text: errorMessage(err), tone: 'error' };
@@ -447,21 +547,13 @@ export class SettingsModal {
         createIfMissing,
       );
       this.pendingCreate = null;
+      this.notice = null;
       if (res.created && res.secret_token) {
-        this.createdInviteLink = playerUrl(res.secret_token);
-        this.notice = {
-          text: `Created and invited ${res.username} as ${res.role}. Share their secret link.`,
-          tone: 'ok',
-        };
-      } else {
-        this.createdInviteLink = null;
-        this.notice = {
-          text: roleChange
-            ? `Updated ${res.username}’s role to ${res.role}.`
-            : `Invited ${res.username} as ${res.role}.`,
-          tone: 'ok',
-        };
+        const link = playerUrl(res.secret_token);
+        this.createdInviteLink = link;
+        this.createdLinks.set(res.player_id, link);
       }
+      void roleChange;
       await this.refresh();
     } catch (err) {
       if (
@@ -481,10 +573,19 @@ export class SettingsModal {
   }
 
   private async doRemove(playerId: number, username: string): Promise<void> {
-    if (!window.confirm(`Remove ${username} from this game?`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Remove player',
+        message: `Remove ${username} from this game?`,
+        confirmLabel: 'Remove',
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     try {
       await this.api.removeMember(this.gameId, playerId);
-      this.notice = { text: `Removed ${username}.`, tone: 'ok' };
+      this.notice = null;
       await this.refresh();
     } catch (err) {
       this.notice = { text: errorMessage(err), tone: 'error' };
@@ -495,15 +596,19 @@ export class SettingsModal {
   private async doTransferHost(playerId: number): Promise<void> {
     await this.api.patchGame(this.gameId, { host_player_id: playerId });
     this.closeTransferModal();
-    this.notice = { text: 'Host status transferred.', tone: 'ok' };
+    this.notice = null;
     await this.refresh();
   }
 
   private async doDeleteGame(): Promise<void> {
     if (
-      !window.confirm(
-        'Delete this game permanently? All drawings and their saved views will be lost.',
-      )
+      !(await confirmDialog({
+        title: 'Delete game',
+        message:
+          'Delete this game permanently? All drawings and their saved views will be lost.',
+        confirmLabel: 'Delete Game',
+        danger: true,
+      }))
     ) {
       return;
     }

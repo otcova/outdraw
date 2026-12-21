@@ -19,6 +19,7 @@ struct GameRow {
     revision: i64,
     last_undo_rev: i64,
     show_erased_strokes: bool,
+    share_token: String,
 }
 
 struct OpenFrame {
@@ -28,21 +29,38 @@ struct OpenFrame {
 }
 
 fn load_game(conn: &rusqlite::Connection, game_id: i64) -> Result<GameRow, ApiError> {
-    let row: Option<(i64, i64, i64, i64)> = conn
+    let row: Option<(i64, i64, i64, i64, String)> = conn
         .query_row(
-            "SELECT host_player_id, revision, last_undo_rev, show_erased_strokes FROM games WHERE id = ?1",
+            "SELECT host_player_id, revision, last_undo_rev, show_erased_strokes, COALESCE(share_token, '') FROM games WHERE id = ?1",
             [game_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let (host_player_id, revision, last_undo_rev, show_erased_strokes) =
+    let (host_player_id, revision, last_undo_rev, show_erased_strokes, share_token) =
         row.ok_or_else(|| ApiError::not_found("game_not_found", "Game not found"))?;
     Ok(GameRow {
         host_player_id,
         revision,
         last_undo_rev,
         show_erased_strokes: show_erased_strokes != 0,
+        share_token,
     })
+}
+
+fn load_game_by_share(
+    conn: &rusqlite::Connection,
+    token: &str,
+) -> Result<(i64, GameRow), ApiError> {
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM games WHERE share_token = ?1",
+            [token],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let id = id.ok_or_else(|| ApiError::not_found("share_not_found", "Share link not found"))?;
+    let game = load_game(conn, id)?;
+    Ok((id, game))
 }
 
 fn membership_role(
@@ -52,7 +70,7 @@ fn membership_role(
 ) -> Result<Option<String>, ApiError> {
     Ok(conn
         .query_row(
-            "SELECT role FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
+            "SELECT role FROM game_memberships WHERE game_id = ?1 AND player_id = ?2 AND status = 'accepted'",
             rusqlite::params![game_id, player_id],
             |r| r.get(0),
         )
@@ -130,19 +148,16 @@ fn previous_frame_end(
     Ok(end.unwrap_or(-1))
 }
 
-pub async fn meta(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(game_id): Path<i64>,
-) -> Result<Json<MetaResp>, ApiError> {
-    let conn = state.lock()?;
-    let player = authenticate(&conn, &headers)?;
-    let game = load_game(&conn, game_id)?;
-    let role = require_member(&conn, &game, game_id, &player)?;
-
+fn build_meta(
+    conn: &rusqlite::Connection,
+    game_id: i64,
+    game: &GameRow,
+    role: String,
+    is_host: bool,
+) -> Result<MetaResp, ApiError> {
     let mut members_stmt = conn.prepare(
         r#"
-        SELECT p.id, p.username, m.role
+        SELECT p.id, p.username, m.role, m.status
           FROM game_memberships m
           JOIN players p ON p.id = m.player_id
          WHERE m.game_id = ?1
@@ -156,6 +171,7 @@ pub async fn meta(
             username: row.get(1)?,
             role: row.get(2)?,
             is_host: id == game.host_player_id,
+            status: row.get(3)?,
         })
     })?;
     let mut members = Vec::new();
@@ -166,7 +182,7 @@ pub async fn meta(
     let mut frames_stmt = conn.prepare(
         r#"
         SELECT f.frame_index, f.author_id, p.username, f.end_seq, f.is_open,
-               f.cam_x, f.cam_y, f.cam_zoom, f.started_at, f.updated_at
+               f.cam_x, f.cam_y, f.cam_zoom, f.cam_w, f.cam_h, f.started_at, f.updated_at
           FROM frames f
           JOIN players p ON p.id = f.author_id
          WHERE f.game_id = ?1
@@ -183,8 +199,10 @@ pub async fn meta(
             cam_x: row.get(5)?,
             cam_y: row.get(6)?,
             cam_zoom: row.get(7)?,
-            started_at: row.get(8)?,
-            updated_at: row.get(9)?,
+            cam_w: row.get(8)?,
+            cam_h: row.get(9)?,
+            started_at: row.get(10)?,
+            updated_at: row.get(11)?,
         })
     })?;
     let mut frames = Vec::new();
@@ -197,17 +215,51 @@ pub async fn meta(
             r.get(0)
         })?;
 
-    Ok(Json(MetaResp {
+    Ok(MetaResp {
         id: game_id,
         title,
         role,
-        is_host: game.host_player_id == player.id,
+        is_host,
         revision: game.revision,
         last_undo_rev: game.last_undo_rev,
         show_erased_strokes: game.show_erased_strokes,
+        share_token: game.share_token.clone(),
         members,
         frames,
-    }))
+    })
+}
+
+pub async fn meta(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(game_id): Path<i64>,
+) -> Result<Json<MetaResp>, ApiError> {
+    let conn = state.lock()?;
+    let player = authenticate(&conn, &headers)?;
+    let game = load_game(&conn, game_id)?;
+    let role = require_member(&conn, &game, game_id, &player)?;
+    Ok(Json(build_meta(
+        &conn,
+        game_id,
+        &game,
+        role,
+        game.host_player_id == player.id,
+    )?))
+}
+
+pub async fn share_meta(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<MetaResp>, ApiError> {
+    let conn = state.lock()?;
+    let (game_id, game) = load_game_by_share(&conn, &token)?;
+    Ok(Json(build_meta(
+        &conn,
+        game_id,
+        &game,
+        "spectator".to_string(),
+        false,
+    )?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -218,17 +270,12 @@ pub struct ActionsQuery {
     client_rev: i64,
 }
 
-pub async fn get_actions(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(game_id): Path<i64>,
-    Query(q): Query<ActionsQuery>,
+fn build_actions_response(
+    conn: &rusqlite::Connection,
+    game_id: i64,
+    game: &GameRow,
+    q: &ActionsQuery,
 ) -> Result<Response, ApiError> {
-    let conn = state.lock()?;
-    let player = authenticate(&conn, &headers)?;
-    let game = load_game(&conn, game_id)?;
-    require_member(&conn, &game, game_id, &player)?;
-
     let (truncate_to, start_seq) = if q.client_rev < game.last_undo_rev {
         let last_finished: Option<i64> = conn
             .query_row(
@@ -265,6 +312,29 @@ pub async fn get_actions(
         .body(Body::from(body))
         .map_err(|e| ApiError::internal(e.to_string()))?;
     Ok(resp)
+}
+
+pub async fn get_actions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(game_id): Path<i64>,
+    Query(q): Query<ActionsQuery>,
+) -> Result<Response, ApiError> {
+    let conn = state.lock()?;
+    let player = authenticate(&conn, &headers)?;
+    let game = load_game(&conn, game_id)?;
+    require_member(&conn, &game, game_id, &player)?;
+    build_actions_response(&conn, game_id, &game, &q)
+}
+
+pub async fn share_actions(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<ActionsQuery>,
+) -> Result<Response, ApiError> {
+    let conn = state.lock()?;
+    let (game_id, game) = load_game_by_share(&conn, &token)?;
+    build_actions_response(&conn, game_id, &game, &q)
 }
 
 pub async fn start_frame(
@@ -321,6 +391,7 @@ pub async fn start_frame(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
+    state.notify_game(game_id);
 
     Ok((
         StatusCode::CREATED,
@@ -404,6 +475,7 @@ pub async fn post_action(
             let (new_rev, frame_deleted) =
                 perform_undo(&tx, game_id, &open, prev_end, game.revision)?;
             tx.commit()?;
+            state.notify_game(game_id);
             return Ok((
                 StatusCode::OK,
                 Json(json!({
@@ -438,6 +510,7 @@ pub async fn post_action(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
+    state.notify_game(game_id);
 
     Ok((
         StatusCode::CREATED,
@@ -477,6 +550,7 @@ pub async fn undo(
     }
     let (new_rev, frame_deleted) = perform_undo(&tx, game_id, &open, prev_end, game.revision)?;
     tx.commit()?;
+    state.notify_game(game_id);
 
     Ok(Json(json!({
         "revision": new_rev,
@@ -494,6 +568,10 @@ pub async fn finish_frame(
         || !req.cam_y.is_finite()
         || !req.cam_zoom.is_finite()
         || req.cam_zoom <= 0.0
+        || !req.cam_w.is_finite()
+        || !req.cam_h.is_finite()
+        || req.cam_w < 0.0
+        || req.cam_h < 0.0
     {
         return Err(ApiError::bad_request(
             "invalid_camera",
@@ -527,6 +605,7 @@ pub async fn finish_frame(
             rusqlite::params![new_rev, game_id],
         )?;
         tx.commit()?;
+        state.notify_game(game_id);
         return Ok(Json(json!({
             "finished": false,
             "frame_deleted": true,
@@ -535,12 +614,14 @@ pub async fn finish_frame(
     }
 
     tx.execute(
-        "UPDATE frames SET is_open = 0, cam_x = ?1, cam_y = ?2, cam_zoom = ?3, updated_at = ?4
-         WHERE game_id = ?5 AND frame_index = ?6",
+        "UPDATE frames SET is_open = 0, cam_x = ?1, cam_y = ?2, cam_zoom = ?3, cam_w = ?4, cam_h = ?5, updated_at = ?6
+         WHERE game_id = ?7 AND frame_index = ?8",
         rusqlite::params![
             req.cam_x,
             req.cam_y,
             req.cam_zoom,
+            req.cam_w,
+            req.cam_h,
             now_ts(),
             game_id,
             open.frame_index
@@ -551,6 +632,7 @@ pub async fn finish_frame(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
+    state.notify_game(game_id);
     Ok(Json(json!({
         "finished": true,
         "frame_deleted": false,
@@ -600,6 +682,7 @@ pub async fn reopen_frame(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
+    state.notify_game(game_id);
     Ok(Json(json!({
         "frame_index": frame_index,
         "revision": new_rev
@@ -630,6 +713,7 @@ pub async fn force_finish(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
+    state.notify_game(game_id);
     Ok(Json(json!({
         "frame_index": open.frame_index,
         "revision": new_rev

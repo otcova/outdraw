@@ -139,13 +139,6 @@ export function buildShortcutEditor(
   const map = loadShortcuts(playerId);
   let captureCleanup: (() => void) | null = null;
 
-  wrap.appendChild(
-    el(
-      'p',
-      'muted-text shortcut-help',
-      'Click a shortcut, then press the new key combination. Esc cancels; Backspace resets the default.',
-    ),
-  );
   const notice = el('div', 'shortcut-notice');
   notice.style.display = 'none';
   wrap.appendChild(notice);
@@ -153,22 +146,22 @@ export function buildShortcutEditor(
   const list = el('div', 'shortcut-list');
   wrap.appendChild(list);
 
-  const showNotice = (text: string, tone: 'ok' | 'error' = 'error') => {
+  const showError = (text: string) => {
     notice.textContent = text;
-    notice.className = `shortcut-notice notice notice-${tone}`;
+    notice.className = 'shortcut-notice notice notice-error';
     notice.style.display = '';
   };
 
+  const rowUpdaters = new Map<ShortcutAction, () => void>();
   const cancelCapture = () => {
     if (captureCleanup) {
       captureCleanup();
       captureCleanup = null;
     }
-    list.querySelectorAll<HTMLButtonElement>('.shortcut-key-btn.capturing').forEach((btn) => {
-      btn.classList.remove('capturing');
-      const action = btn.dataset.action as ShortcutAction | undefined;
-      if (action) btn.textContent = formatBinding(map[action]);
-    });
+    for (const [action, update] of rowUpdaters) {
+      update();
+      void action;
+    }
   };
 
   for (const def of SHORTCUT_DEFS) {
@@ -179,15 +172,37 @@ export function buildShortcutEditor(
     row.appendChild(info);
 
     const controls = el('div', 'shortcut-controls');
-    const keyBtn = el('button', 'shortcut-key-btn', formatBinding(map[def.id]));
+    const keyBtn = el('button', 'shortcut-key-btn');
     keyBtn.type = 'button';
     keyBtn.dataset.action = def.id;
     keyBtn.title = `Change shortcut for ${def.label}`;
+    const resetBtn = makeIconButton(
+      'undo',
+      `Reset ${def.label} to default`,
+      15,
+      'tool-btn icon-only small shortcut-reset-btn',
+    );
+    const updateRow = () => {
+      const modified = map[def.id] !== def.defaultBinding;
+      keyBtn.textContent = formatBinding(map[def.id]);
+      keyBtn.classList.toggle('modified', modified);
+      resetBtn.style.display = modified ? '' : 'none';
+    };
+    rowUpdaters.set(def.id, updateRow);
+    updateRow();
+
     keyBtn.addEventListener('click', () => {
       cancelCapture();
       keyBtn.classList.add('capturing');
       keyBtn.textContent = 'Press a key…';
       notice.style.display = 'none';
+
+      const cleanup = () => {
+        window.removeEventListener('keydown', onKey, true);
+        keyBtn.classList.remove('capturing');
+        captureCleanup = null;
+        updateRow();
+      };
 
       const onKey = (e: KeyboardEvent) => {
         if (!keyBtn.isConnected) {
@@ -198,7 +213,6 @@ export function buildShortcutEditor(
           e.preventDefault();
           e.stopImmediatePropagation();
           cleanup();
-          keyBtn.textContent = formatBinding(map[def.id]);
           return;
         }
         if (e.key === 'Backspace' || e.key === 'Delete') {
@@ -206,7 +220,6 @@ export function buildShortcutEditor(
           e.stopImmediatePropagation();
           map[def.id] = def.defaultBinding;
           saveShortcuts(playerId, map);
-          keyBtn.textContent = formatBinding(map[def.id]);
           cleanup();
           onChange?.();
           return;
@@ -218,41 +231,26 @@ export function buildShortcutEditor(
         const duplicate = findDuplicate(map, def.id, binding);
         if (duplicate) {
           const other = SHORTCUT_DEFS.find((item) => item.id === duplicate);
-          showNotice(`That shortcut is already used by ${other?.label ?? duplicate}.`);
+          showError(`Shortcut already used by ${other?.label ?? duplicate}.`);
           cleanup();
-          keyBtn.textContent = formatBinding(map[def.id]);
           return;
         }
         map[def.id] = binding;
         saveShortcuts(playerId, map);
-        keyBtn.textContent = formatBinding(map[def.id]);
-        showNotice(`Updated ${def.label}.`, 'ok');
         cleanup();
         onChange?.();
-      };
-
-      const cleanup = () => {
-        window.removeEventListener('keydown', onKey, true);
-        keyBtn.classList.remove('capturing');
-        captureCleanup = null;
       };
       captureCleanup = cleanup;
       window.addEventListener('keydown', onKey, true);
     });
     controls.appendChild(keyBtn);
 
-    const resetBtn = makeIconButton(
-      'undo',
-      `Reset ${def.label} to default`,
-      15,
-      'tool-btn icon-only small',
-    );
     resetBtn.addEventListener('click', () => {
       cancelCapture();
+      if (map[def.id] === def.defaultBinding) return;
       map[def.id] = def.defaultBinding;
       saveShortcuts(playerId, map);
-      keyBtn.textContent = formatBinding(map[def.id]);
-      showNotice(`Reset ${def.label} to ${formatBinding(def.defaultBinding)}.`, 'ok');
+      updateRow();
       onChange?.();
     });
     controls.appendChild(resetBtn);
@@ -264,64 +262,4 @@ export function buildShortcutEditor(
     element: wrap,
     destroy: cancelCapture,
   };
-}
-
-export class ShortcutsModal {
-  private overlay: HTMLDivElement;
-  private body: HTMLDivElement;
-  private editor: ShortcutEditorResult | null = null;
-  private playerId: number;
-  private onChange?: () => void;
-  private openFlag = false;
-  private onWindowKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape' && this.openFlag) this.close();
-  };
-
-  constructor(root: HTMLElement, playerId: number, onChange?: () => void) {
-    this.playerId = playerId;
-    this.onChange = onChange;
-    this.overlay = el('div', 'modal-overlay');
-    this.overlay.style.display = 'none';
-    const card = el('div', 'modal-card modal-card-small');
-    const head = el('div', 'modal-head');
-    head.appendChild(el('h2', 'modal-title', 'Keyboard Shortcuts'));
-    const closeBtn = makeIconButton('close', 'Close', 18, 'icon-btn');
-    closeBtn.addEventListener('click', () => this.close());
-    head.appendChild(closeBtn);
-    card.appendChild(head);
-    this.body = el('div', 'modal-body');
-    card.appendChild(this.body);
-    this.overlay.appendChild(card);
-    this.overlay.addEventListener('click', (e) => {
-      if (e.target === this.overlay) this.close();
-    });
-    root.appendChild(this.overlay);
-    window.addEventListener('keydown', this.onWindowKey);
-  }
-
-  open(): void {
-    this.openFlag = true;
-    this.body.innerHTML = '';
-    this.editor?.destroy();
-    this.editor = buildShortcutEditor(this.playerId, this.onChange);
-    this.body.appendChild(this.editor.element);
-    this.overlay.style.display = '';
-  }
-
-  close(): void {
-    this.openFlag = false;
-    this.editor?.destroy();
-    this.editor = null;
-    this.overlay.style.display = 'none';
-  }
-
-  isOpen(): boolean {
-    return this.openFlag;
-  }
-
-  destroy(): void {
-    this.close();
-    window.removeEventListener('keydown', this.onWindowKey);
-    this.overlay.remove();
-  }
 }

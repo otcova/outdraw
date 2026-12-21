@@ -15,6 +15,20 @@ pub struct CreatePlayerResp {
 }
 
 #[derive(Debug, Serialize)]
+pub struct PlayerGameInvitation {
+    pub id: i64,
+    pub title: String,
+    pub role: String,
+    pub host_username: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PatchPlayerReq {
+    pub username: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct PlayerListItem {
     pub id: i64,
     pub username: String,
@@ -45,6 +59,7 @@ pub struct MeResp {
     pub username: String,
     pub is_root: bool,
     pub games: Vec<PlayerGame>,
+    pub invitations: Vec<PlayerGameInvitation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,6 +78,7 @@ pub struct PatchGameReq {
     pub title: Option<String>,
     pub host_player_id: Option<i64>,
     pub show_erased_strokes: Option<bool>,
+    pub rotate_share_token: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -100,6 +116,7 @@ pub struct MemberInfo {
     pub username: String,
     pub role: String,
     pub is_host: bool,
+    pub status: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,6 +129,8 @@ pub struct FrameInfo {
     pub cam_x: f64,
     pub cam_y: f64,
     pub cam_zoom: f64,
+    pub cam_w: f64,
+    pub cam_h: f64,
     pub started_at: i64,
     pub updated_at: i64,
 }
@@ -125,6 +144,7 @@ pub struct MetaResp {
     pub revision: i64,
     pub last_undo_rev: i64,
     pub show_erased_strokes: bool,
+    pub share_token: String,
     pub members: Vec<MemberInfo>,
     pub frames: Vec<FrameInfo>,
 }
@@ -137,6 +157,10 @@ pub struct FinishFrameReq {
     pub cam_y: f64,
     #[serde(default = "default_zoom")]
     pub cam_zoom: f64,
+    #[serde(default)]
+    pub cam_w: f64,
+    #[serde(default)]
+    pub cam_h: f64,
 }
 
 fn default_zoom() -> f64 {

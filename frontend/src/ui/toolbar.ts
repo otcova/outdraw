@@ -2,6 +2,17 @@ import type { RGBA, ToolState } from '../types';
 import { makeIconButton, makeLabeledButton } from './icons';
 import { el, hexToRgba, rgbaCss, rgbaToHex, rgbaToHex8 } from './utils';
 
+export type ToolbarShortcutAction =
+  | 'select'
+  | 'pen'
+  | 'eraser'
+  | 'eyedropper'
+  | 'color'
+  | 'size'
+  | 'undo'
+  | 'redo'
+  | 'finish';
+
 export interface ToolbarState {
   cameraMode: boolean;
   canUndo: boolean;
@@ -200,7 +211,6 @@ export class Toolbar {
 
   private toolbar: HTMLDivElement;
   private drawingGroup: HTMLDivElement;
-  private trailingGroup: HTMLDivElement;
   private cameraGroup: HTMLDivElement;
   private viewfinder: HTMLDivElement;
   private warning: HTMLDivElement;
@@ -223,8 +233,6 @@ export class Toolbar {
   private sizeCurrentInput: HTMLInputElement;
   private undoBtn: HTMLButtonElement;
   private redoBtn: HTMLButtonElement;
-  private finishBtn: HTMLButtonElement;
-  private reopenBtn: HTMLButtonElement;
   private takePictureBtn: HTMLButtonElement;
   private backBtn: HTMLButtonElement;
   private swatches: Array<{ hex: string; button: HTMLButtonElement }> = [];
@@ -242,6 +250,8 @@ export class Toolbar {
   private pickerPreview!: HTMLSpanElement;
   private pickerHexInput!: HTMLInputElement;
   private pickerDragging = false;
+  private sizeTypingBuffer: string | null = null;
+  private shortcutLabels: Partial<Record<ToolbarShortcutAction, string>> = {};
 
   constructor(
     root: HTMLElement,
@@ -260,18 +270,18 @@ export class Toolbar {
     this.drawingGroup = el('div', 'toolbar-group drawing-tools');
     this.toolbar.appendChild(this.drawingGroup);
 
-    this.selectBtn = makeIconButton('cursor', 'Select (V)');
+    this.selectBtn = makeIconButton('cursor', 'Select');
     this.drawingGroup.appendChild(this.selectBtn);
 
-    this.penBtn = makeIconButton('pen', 'Pen (B)');
+    this.penBtn = makeIconButton('pen', 'Pen');
     this.drawingGroup.appendChild(this.penBtn);
 
-    this.eraserBtn = makeIconButton('eraser', 'Eraser (E)');
+    this.eraserBtn = makeIconButton('eraser', 'Eraser');
     this.drawingGroup.appendChild(this.eraserBtn);
 
     this.eyedropperBtn = makeIconButton(
       'eyedropper',
-      'Eyedropper (I) — middle-click picks too',
+      'Eyedropper: middle-click picks too',
     );
     this.drawingGroup.appendChild(this.eyedropperBtn);
 
@@ -300,33 +310,6 @@ export class Toolbar {
     this.redoBtn = makeIconButton('redo', 'Redo');
     this.drawingGroup.appendChild(this.redoBtn);
 
-    // The trailing separator/actions are hidden together when no frame action
-    // is available (for example while browsing a finished game).
-    this.trailingGroup = el('div', 'toolbar-trailing');
-    this.drawingGroup.appendChild(this.trailingGroup);
-
-    const sep2 = el('span', 'toolbar-sep');
-    this.trailingGroup.appendChild(sep2);
-
-    this.finishBtn = makeLabeledButton(
-      'finish',
-      'Finish drawing',
-      'Finish drawing and save its view',
-      18,
-      'tool-btn labeled primary',
-    );
-    this.trailingGroup.appendChild(this.finishBtn);
-
-    this.reopenBtn = makeLabeledButton(
-      'reopen',
-      'Edit last drawing',
-      'Edit the last finished drawing',
-      18,
-      'tool-btn labeled',
-    );
-    this.reopenBtn.style.display = 'none';
-    this.trailingGroup.appendChild(this.reopenBtn);
-
     // Camera mode toolbar.
     this.cameraGroup = el('div', 'toolbar-group camera-tools');
     this.cameraGroup.style.display = 'none';
@@ -336,15 +319,15 @@ export class Toolbar {
     this.cameraGroup.appendChild(this.backBtn);
 
     this.takePictureBtn = makeLabeledButton(
-      'camera',
-      'Save drawing',
-      'Save drawing and finish',
+      'finish',
+      'Finish drawing',
+      'Finish drawing so others can see it',
       18,
       'tool-btn labeled primary',
     );
     this.cameraGroup.appendChild(this.takePictureBtn);
 
-    // Color palette popover: two sections — default palette and custom colors.
+    // Color palette popover: default palette and custom colors.
     this.colorPopover = el('div', 'toolbar-popover color-popover');
     this.colorPopover.style.display = 'none';
     const paletteLabel = el('div', 'color-section-label', 'Palette');
@@ -396,9 +379,7 @@ export class Toolbar {
     this.sizeCurrentInput.setAttribute('aria-label', 'Stroke size');
     this.sizeCurrentInput.title = 'Type a stroke size and press Enter';
     this.sizeCurrentInput.addEventListener('input', () => {
-      const parsed = Number(this.sizeCurrentInput.value.replace(',', '.'));
-      if (!Number.isFinite(parsed) || parsed <= 0) return;
-      this.applySize(parsed, true);
+      this.handleSizeInput();
     });
     this.sizeCurrentInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
@@ -465,11 +446,70 @@ export class Toolbar {
     this.bindEvents();
     this.syncToolUI();
     window.addEventListener('pointerdown', this.onDocumentPointerDown);
+    window.addEventListener('keydown', this.onWindowKeyDown);
   }
 
   destroy(): void {
     window.removeEventListener('pointerdown', this.onDocumentPointerDown);
+    window.removeEventListener('keydown', this.onWindowKeyDown);
   }
+
+  private onWindowKeyDown = (e: KeyboardEvent) => {
+    const pickerOpen = this.colorPickerPopover.style.display !== 'none';
+    const colorOpen = this.colorPopover.style.display !== 'none';
+    const sizeOpen = this.sizePopover.style.display !== 'none';
+    if (!pickerOpen && !colorOpen && !sizeOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (pickerOpen) this.closeColorPicker();
+      else this.closePopovers();
+      return;
+    }
+    if (pickerOpen && e.key === 'Enter') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.addPickerColor();
+      return;
+    }
+    if (!sizeOpen) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (/^[0-9.,]$/.test(e.key)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.sizeTypingBuffer = (this.sizeTypingBuffer ?? '') + e.key;
+      this.sizeCurrentInput.value = this.sizeTypingBuffer;
+      this.handleSizeInput();
+      return;
+    }
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const current = this.sizeTypingBuffer ?? this.sizeCurrentInput.value;
+      this.sizeTypingBuffer = current.slice(0, -1);
+      this.sizeCurrentInput.value = this.sizeTypingBuffer;
+      if (this.sizeTypingBuffer) this.handleSizeInput();
+      return;
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const parsed = Number(this.sizeCurrentInput.value.replace(',', '.'));
+      if (Number.isFinite(parsed) && parsed > 0) this.setSize(parsed);
+      else this.sizeCurrentInput.value = formatSize(this.tool.size);
+      this.closeSizePalette();
+    }
+  };
 
   private onDocumentPointerDown = (e: PointerEvent) => {
     if (
@@ -603,6 +643,12 @@ export class Toolbar {
     this.root.appendChild(this.colorPickerPopover);
   }
 
+  private handleSizeInput(): void {
+    const parsed = Number(this.sizeCurrentInput.value.replace(',', '.'));
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    this.applySize(parsed, true);
+  }
+
   private updatePickerFromSvEvent(e: PointerEvent): void {
     const rect = this.pickerSv.getBoundingClientRect();
     const s = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -682,8 +728,6 @@ export class Toolbar {
     this.sizeBtn.addEventListener('click', () => this.toggleSizePalette());
     this.undoBtn.addEventListener('click', () => this.callbacks.onUndo());
     this.redoBtn.addEventListener('click', () => this.callbacks.onRedo());
-    this.finishBtn.addEventListener('click', () => this.callbacks.onFinishDrawing());
-    this.reopenBtn.addEventListener('click', () => this.callbacks.onReopen());
     this.takePictureBtn.addEventListener('click', () => this.callbacks.onTakePicture());
     this.backBtn.addEventListener('click', () => this.callbacks.onBackToDrawing());
   }
@@ -722,19 +766,16 @@ export class Toolbar {
   private openSizePalette(): void {
     this.closePalette();
     this.closeColorPicker();
+    this.sizeTypingBuffer = '';
     this.sizePopover.style.display = '';
     this.sizeBtn.classList.add('active');
     this.syncSizeUI();
-    window.setTimeout(() => {
-      if (this.sizePopover.style.display === 'none') return;
-      this.sizeCurrentInput.focus();
-      this.sizeCurrentInput.select();
-    }, 0);
   }
 
   private closeSizePalette(): void {
     this.sizePopover.style.display = 'none';
     this.sizeBtn.classList.remove('active');
+    this.sizeTypingBuffer = null;
   }
 
   private closePopovers(): void {
@@ -853,26 +894,54 @@ export class Toolbar {
     }
   }
 
+  private withShortcut(base: string, action: ToolbarShortcutAction): string {
+    const key = this.shortcutLabels[action];
+    return key ? `${base} (${key})` : base;
+  }
+
+  setShortcutLabels(
+    labels: Partial<Record<ToolbarShortcutAction, string>>,
+  ): void {
+    this.shortcutLabels = labels;
+    this.syncToolUI();
+  }
+
   private syncToolUI(skipSizeInput = false): void {
     this.selectBtn.classList.toggle('active', this.tool.mode === 'select');
     this.penBtn.classList.toggle('active', this.tool.mode === 'pen');
     this.eraserBtn.classList.toggle('active', this.tool.mode === 'eraser');
     this.eyedropperBtn.classList.toggle('active', this.tool.mode === 'picker');
 
+    this.selectBtn.title = this.withShortcut('Select', 'select');
+    this.penBtn.title = this.withShortcut('Pen', 'pen');
+    this.eraserBtn.title = this.withShortcut('Eraser', 'eraser');
+    this.eyedropperBtn.title = this.withShortcut(
+      'Eyedropper: middle-click picks too',
+      'eyedropper',
+    );
+    this.undoBtn.title = this.withShortcut('Undo', 'undo');
+    this.redoBtn.title = this.withShortcut('Redo', 'redo');
+    this.takePictureBtn.title = this.withShortcut(
+      'Finish drawing so others can see it',
+      'finish',
+    );
+
     const color = this.tool.color;
     this.colorDot.style.backgroundColor = rgbaCss(color);
     const percent = Math.round((color[3] / 255) * 100);
-    this.colorBtn.title =
+    const colorBase =
       color[3] < 255
         ? `Color ${rgbaToHex(color)} (${percent}% opacity)`
         : `Color ${rgbaToHex(color)}`;
+    this.colorBtn.title = this.withShortcut(colorBase, 'color');
     this.colorBtn.setAttribute('aria-label', this.colorBtn.title);
 
     const sizePx = displaySizePx(this.tool.size);
     this.sizeDot.style.width = `${sizePx}px`;
     this.sizeDot.style.height = `${sizePx}px`;
-    this.sizeBtn.title = `Stroke size: ${formatSize(this.tool.size)}`;
-    this.sizeBtn.setAttribute('aria-label', `Stroke size: ${formatSize(this.tool.size)}`);
+    const sizeBase = `Stroke size: ${formatSize(this.tool.size)}`;
+    this.sizeBtn.title = this.withShortcut(sizeBase, 'size');
+    this.sizeBtn.setAttribute('aria-label', this.sizeBtn.title);
     this.syncSizeUI(skipSizeInput);
     this.syncSwatchSelection();
   }
@@ -886,12 +955,6 @@ export class Toolbar {
 
     this.undoBtn.disabled = !state.canUndo || state.disabled;
     this.redoBtn.disabled = !state.canRedo || state.disabled;
-    this.finishBtn.disabled = !state.canFinish || state.disabled;
-    this.finishBtn.style.display = state.showFinish ? '' : 'none';
-    this.reopenBtn.style.display = state.canReopen ? '' : 'none';
-    this.reopenBtn.disabled = state.disabled;
-    this.trailingGroup.style.display =
-      state.showFinish || state.canReopen ? '' : 'none';
     this.selectBtn.disabled = state.disabled;
     this.penBtn.disabled = state.disabled;
     this.eraserBtn.disabled = state.disabled;

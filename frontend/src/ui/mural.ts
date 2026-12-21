@@ -1,39 +1,62 @@
-import type { Action, GameMeta, Stroke } from '../types';
+import type { Action, Camera, GameMeta, Stroke } from '../types';
 import { drawStroke } from '../canvas/engine';
-import { makeIconButton } from './icons';
-import { el } from './utils';
+import { makeIconButton, setIcon } from './icons';
+import { copyText, el, playerUrl } from './utils';
+
+export interface MuralCurrentView {
+  camera: Camera;
+  worldWidth: number;
+  worldHeight: number;
+}
 
 export class MuralView {
   private root: HTMLElement;
   private overlay: HTMLDivElement;
+  private title: HTMLHeadingElement;
+  private shareNote: HTMLSpanElement;
+  private shareBtn: HTMLButtonElement;
   private grid: HTMLDivElement;
-  private subtitle: HTMLDivElement;
   private isOpenFlag = false;
   private onCloseCallback: (() => void) | null = null;
+  private shareUrl = '';
+  private shareNoteTimer: number | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
     this.overlay = el('div', 'mural-overlay');
     this.overlay.style.display = 'none';
 
-    const header = el('div', 'mural-header');
-    const titleWrap = el('div');
-    titleWrap.appendChild(el('h2', 'mural-title', 'Mural'));
-    this.subtitle = el('div', 'mural-subtitle', 'Finished drawings');
-    titleWrap.appendChild(this.subtitle);
-    header.appendChild(titleWrap);
-
-    const closeBtn = makeIconButton(
-      'close',
-      'Close mural',
-      18,
-      'tool-btn icon-only',
+    const header = el('header', 'mural-header');
+    const backBtn = makeIconButton(
+      'arrow-left',
+      'Back to game',
+      20,
+      'icon-btn mural-back-btn',
     );
-    closeBtn.addEventListener('click', () => {
+    backBtn.addEventListener('click', () => {
       this.hide();
       this.onCloseCallback?.();
     });
-    header.appendChild(closeBtn);
+    header.appendChild(backBtn);
+
+    this.title = el('h2', 'mural-title', 'Mural');
+    header.appendChild(this.title);
+
+    const actions = el('div', 'mural-header-actions');
+    this.shareNote = el('span', 'mural-share-note', '');
+    this.shareNote.style.display = 'none';
+    actions.appendChild(this.shareNote);
+    this.shareBtn = makeIconButton(
+      'link',
+      'Copy spectator link',
+      18,
+      'icon-btn mural-share-btn',
+    );
+    this.shareBtn.addEventListener('click', () => {
+      void this.copyShareLink();
+    });
+    actions.appendChild(this.shareBtn);
+    header.appendChild(actions);
     this.overlay.appendChild(header);
 
     this.grid = el('div', 'mural-grid');
@@ -45,108 +68,158 @@ export class MuralView {
     return this.isOpenFlag;
   }
 
+  private showShareNote(text: string): void {
+    if (this.shareNoteTimer !== null) window.clearTimeout(this.shareNoteTimer);
+    this.shareNote.textContent = text;
+    this.shareNote.style.display = '';
+    this.shareNoteTimer = window.setTimeout(() => {
+      this.shareNoteTimer = null;
+      this.shareNote.style.display = 'none';
+    }, 1800);
+  }
+
+  private async copyShareLink(): Promise<void> {
+    if (!this.shareUrl) return;
+    const ok = await copyText(this.shareUrl);
+    if (ok) {
+      this.showShareNote('Link copied');
+      setIcon(this.shareBtn, 'check', 18);
+      this.shareBtn.title = 'Copied';
+      window.setTimeout(() => {
+        if (!this.shareBtn.isConnected) return;
+        setIcon(this.shareBtn, 'link', 18);
+        this.shareBtn.title = 'Copy spectator link';
+      }, 1500);
+    } else {
+      this.showShareNote('Copy failed');
+    }
+  }
+
   show(
     meta: GameMeta,
     actions: Action[],
+    currentView: MuralCurrentView,
     onSelectFrame: (frameIndex: number) => void,
     onClose?: () => void,
   ): void {
     this.isOpenFlag = true;
     this.onCloseCallback = onClose ?? null;
     this.grid.innerHTML = '';
+    this.title.textContent = `${meta.title} Mural`;
+    this.shareUrl = meta.share_token ? playerUrl(meta.share_token) : '';
+    this.shareBtn.style.display = this.shareUrl ? '' : 'none';
+    if (this.shareNoteTimer !== null) {
+      window.clearTimeout(this.shareNoteTimer);
+      this.shareNoteTimer = null;
+    }
+    this.shareNote.style.display = 'none';
 
-    const finalized = meta.frames.filter((f) => !f.is_open);
-    this.subtitle.textContent =
-      finalized.length > 0
-        ? `${finalized.length} finished drawing${finalized.length === 1 ? '' : 's'}`
-        : 'No finished drawings yet';
+    if (meta.frames.length === 0) {
+      this.grid.appendChild(el('div', 'mural-empty', 'No drawings yet.'));
+      this.overlay.style.display = '';
+      return;
+    }
 
-    if (finalized.length === 0) {
-      this.grid.appendChild(
-        el(
-          'div',
-          'mural-empty',
-          'No finished drawings yet — finish a drawing to see it here.',
-        ),
-      );
-    } else {
-      const cardW = 480;
-      const cardH = 320;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const buffer = document.createElement('canvas');
-      buffer.width = Math.floor(cardW * dpr);
-      buffer.height = Math.floor(cardH * dpr);
-      const bufferCtx = buffer.getContext('2d');
-      // Reference viewport in world units at zoom 1, fitted inside the card so
-      // thumbnails preserve the frame's saved camera composition without clipping.
-      const refW = 1050;
-      const refH = 650;
-      const pad = 20;
+    const cardW = 480;
+    const cardH = 320;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const buffer = document.createElement('canvas');
+    buffer.width = Math.floor(cardW * dpr);
+    buffer.height = Math.floor(cardH * dpr);
+    const bufferCtx = buffer.getContext('2d');
 
-      const visible = new Map<number, Stroke>();
-      let cursor = 0;
+    const visible = new Map<number, Stroke>();
+    let cursor = 0;
 
-      for (const frame of meta.frames) {
-        while (cursor < actions.length && cursor <= frame.end_seq) {
-          const action = actions[cursor];
-          if (action.kind === 0 && action.stroke) {
-            visible.set(action.seq, { ...action.stroke, seq: action.seq });
-          } else if (action.kind === 1 && action.targetSeq !== undefined) {
-            visible.delete(action.targetSeq);
-          }
-          cursor++;
+    for (const frame of meta.frames) {
+      const cutoff = frame.is_open ? actions.length - 1 : frame.end_seq;
+      while (
+        cursor < actions.length &&
+        actions[cursor].seq <= cutoff
+      ) {
+        const action = actions[cursor];
+        if (action.kind === 0 && action.stroke) {
+          visible.set(action.seq, { ...action.stroke, seq: action.seq });
+        } else if (action.kind === 1 && action.targetSeq !== undefined) {
+          visible.delete(action.targetSeq);
         }
-        if (frame.is_open) continue;
-
-        const card = el('button', 'mural-card');
-        card.type = 'button';
-        const canvas = document.createElement('canvas');
-        canvas.className = 'mural-canvas';
-        canvas.width = buffer.width;
-        canvas.height = buffer.height;
-        canvas.style.aspectRatio = `${cardW} / ${cardH}`;
-
-        if (bufferCtx) {
-          bufferCtx.setTransform(1, 0, 0, 1, 0, 0);
-          bufferCtx.fillStyle = '#fbfaf6';
-          bufferCtx.fillRect(0, 0, buffer.width, buffer.height);
-          const zoom = frame.cam_zoom > 0 ? frame.cam_zoom : 1;
-          const scale =
-            Math.min((cardW - pad * 2) / refW, (cardH - pad * 2) / refH) *
-            zoom;
-          bufferCtx.setTransform(
-            scale * dpr,
-            0,
-            0,
-            scale * dpr,
-            (-frame.cam_x * scale + cardW / 2) * dpr,
-            (-frame.cam_y * scale + cardH / 2) * dpr,
-          );
-          for (const stroke of visible.values()) {
-            drawStroke(bufferCtx, stroke);
-          }
-          bufferCtx.setTransform(1, 0, 0, 1, 0, 0);
-          const cardCtx = canvas.getContext('2d');
-          if (cardCtx) {
-            cardCtx.clearRect(0, 0, canvas.width, canvas.height);
-            cardCtx.drawImage(buffer, 0, 0);
-          }
-        }
-        card.appendChild(canvas);
-
-        const caption = el('div', 'mural-caption');
-        caption.appendChild(
-          el('span', 'mural-frame-num', `Drawing ${frame.frame_index + 1}`),
-        );
-        caption.appendChild(el('span', 'mural-meta', frame.author_username));
-        card.appendChild(caption);
-
-        card.addEventListener('click', () => {
-          this.hide();
-          onSelectFrame(frame.frame_index);
-        });
-        this.grid.appendChild(card);
+        cursor++;
       }
+
+      const card = el(
+        'button',
+        `mural-card${frame.is_open ? ' in-progress' : ''}`,
+      );
+      card.type = 'button';
+      const canvas = document.createElement('canvas');
+      canvas.className = 'mural-canvas';
+      canvas.width = buffer.width;
+      canvas.height = buffer.height;
+      canvas.style.aspectRatio = `${cardW} / ${cardH}`;
+
+      const cam = frame.is_open
+        ? currentView.camera
+        : {
+            x: frame.cam_x,
+            y: frame.cam_y,
+            zoom: frame.cam_zoom > 0 ? frame.cam_zoom : 1,
+          };
+      let worldW: number;
+      let worldH: number;
+      if (frame.is_open) {
+        worldW = currentView.worldWidth;
+        worldH = currentView.worldHeight;
+      } else if (frame.cam_w > 0 && frame.cam_h > 0) {
+        worldW = frame.cam_w;
+        worldH = frame.cam_h;
+      } else {
+        // Legacy frames saved before the exact crop was stored.
+        const zoom = cam.zoom > 0 ? cam.zoom : 1;
+        worldW = 1146 / zoom;
+        worldH = 764 / zoom;
+      }
+
+      if (bufferCtx && worldW > 0 && worldH > 0) {
+        bufferCtx.setTransform(1, 0, 0, 1, 0, 0);
+        bufferCtx.fillStyle = '#fbfaf6';
+        bufferCtx.fillRect(0, 0, buffer.width, buffer.height);
+        const scaleX = cardW / worldW;
+        const scaleY = cardH / worldH;
+        bufferCtx.setTransform(
+          scaleX * dpr,
+          0,
+          0,
+          scaleY * dpr,
+          (-cam.x * scaleX + cardW / 2) * dpr,
+          (-cam.y * scaleY + cardH / 2) * dpr,
+        );
+        for (const stroke of visible.values()) {
+          drawStroke(bufferCtx, stroke);
+        }
+        bufferCtx.setTransform(1, 0, 0, 1, 0, 0);
+        const cardCtx = canvas.getContext('2d');
+        if (cardCtx) {
+          cardCtx.clearRect(0, 0, canvas.width, canvas.height);
+          cardCtx.drawImage(buffer, 0, 0);
+        }
+      }
+      card.appendChild(canvas);
+
+      const caption = el('div', 'mural-caption');
+      caption.appendChild(
+        el('span', 'mural-frame-num', `Drawing ${frame.frame_index + 1}`),
+      );
+      caption.appendChild(el('span', 'mural-meta', frame.author_username));
+      if (frame.is_open) {
+        caption.appendChild(el('span', 'badge mural-progress-badge', 'In progress'));
+      }
+      card.appendChild(caption);
+
+      card.addEventListener('click', () => {
+        this.hide();
+        onSelectFrame(frame.frame_index);
+      });
+      this.grid.appendChild(card);
     }
     this.overlay.style.display = '';
   }
@@ -156,5 +229,9 @@ export class MuralView {
     this.overlay.style.display = 'none';
     this.grid.innerHTML = '';
     this.onCloseCallback = null;
+    if (this.shareNoteTimer !== null) {
+      window.clearTimeout(this.shareNoteTimer);
+      this.shareNoteTimer = null;
+    }
   }
 }

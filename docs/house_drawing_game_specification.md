@@ -1,4 +1,4 @@
-# Collaborative House Drawing Game — Specification
+# Outdraw Collaborative Drawing Game — Specification
 
 ## 1. Concept & Objective
 A minimal, asynchronous, turn-based vector drawing game for friends. Players share an infinite canvas and take turns drawing and expanding their own houses. The lighthearted competition revolves around making your house taller (and more ridiculous) than everyone else's—adding floors, treehouses, rockets, digging underneath, burning rivals' houses, and using frames to tell a sequential comic-like story.

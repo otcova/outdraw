@@ -1,6 +1,6 @@
-# House Draw — Collaborative House Drawing Game
+# Outdraw — Collaborative Turn-Based Drawing Game
 
-An asynchronous, turn-based collaborative vector drawing game for friends. Players share an infinite canvas, take turns adding to their houses, and keep a frame-by-frame comic history with playback and mural views.
+Outdraw (formerly House Draw) is an asynchronous, turn-based collaborative vector drawing game for friends. Players share an infinite canvas, take turns adding to a drawing, and keep a frame-by-frame visual history with playback and a mural view.
 
 ## Repository Layout
 
@@ -12,19 +12,21 @@ backend/                  Rust + axum + SQLite backend
     auth.rs               Bearer token auth (22-char Base64URL tokens)
     binary.rs             Binary stroke validation + action stream framing
     models.rs             JSON request/response structs
-    routes/               players, games, drawing/frame lifecycle routes
-  tests/api.rs            Integration tests for locking, undo, smart erase, sync
+    routes/               players, games, drawing/frame lifecycle, WebSocket notifications
+  tests/api.rs            Integration tests for locking, undo, erase, invitations, sharing
 frontend/                 Vanilla TypeScript + HTML5 Canvas (bundled by rsbuild)
   src/
-    main.ts               Entry: token routing, auto-open, folder/canvas switching
-    api.ts                Fetch wrapper with timeouts and error events
+    main.ts               Entry: token/share-link routing, auto-open, folder/canvas switching
+    api.ts                Fetch wrapper with timeouts, friendly errors, share endpoints
+    realtime.ts           Reconnecting WebSocket notification client
     binary.ts             Compact binary stroke/action codec
     types.ts              Shared interfaces
-    style.css             UI styles
+    style.css             UI styles (responsive, dvh/safe-area aware)
     canvas/               engine.ts, input.ts, simplify.ts, hitTest.ts
-    ui/                   folder.ts, toolbar.ts, playback.ts, mural.ts,
-                          settings.ts, game.ts, utils.ts
-  tests/binary.test.mjs   Codec / simplification / hit-test unit tests
+    ui/                   folder.ts, playerSettings.ts, confirm.ts, toolbar.ts,
+                          playback.ts, mural.ts, settings.ts, shortcuts.ts,
+                          game.ts, utils.ts, icons.ts
+  tests/binary.test.mjs   Codec / simplification / hit-test/selection unit tests
 docs/                     Specification, implementation plan, agent guide
 AGENTS.md                 Commands, invariants, frontend/UI notes for agents
 ```
@@ -71,14 +73,16 @@ Production output is written to `frontend/dist/` with relative asset paths (`ass
 
 ## Key Behaviour
 
-- **Secret player IDs:** 128-bit random tokens encoded as 22-char Base64URL strings. No public game URLs; every API call uses `Authorization: Bearer <token>`.
-- **Turn locking:** one open frame at a time; `POST /frames/start` returns `409 Conflict` if another painter holds the lock.
+- **Secret player IDs:** 128-bit random tokens encoded as 22-char Base64URL strings in `/?<token>`. Player tokens stay private and authorize player API calls via `Authorization: Bearer <token>`.
+- **Spectator share links:** each game has a separate generic 22-char share token in `/?<share_token>` that opens a read-only spectator view and can be copied from the Mural or Game Settings (host/root can regenerate it).
+- **Realtime sync:** each tab keeps one WebSocket (`/api/ws?token=...`) for game, folder, and invitation updates. No polling. Writes remain optimistic with timeouts and a persistent warning banner on failure; no offline queueing.
+- **Turn locking:** one open frame at a time; `POST /frames/start` returns `409 Conflict` if another painter holds the lock. Two-finger pan/pinch gestures do not leave empty open frames.
 - **Smart erase:** erasing the most recent stroke of the current open frame pops it like undo; older strokes get an appended `erase` action referencing `target_seq`.
 - **Undo / Redo:** `Ctrl+Z` pops the last action on the server; redo history is kept client-side only. Undoing an empty frame auto-deletes the open frame and releases the lock.
-- **Frame finish (2-step):** "Finish Drawing" enters Camera Mode (pan/zoom only + viewfinder), then "Take Picture" saves camera coordinates and closes the frame.
-- **Sync:** polling every 4s while visible, plus immediate save-on-pointer-up with a timeout and a persistent warning banner on errors. No offline queueing.
-- **Playback & Mural:** animated frame stepping with camera interpolation, play/pause, and client-side incremental rasterized mural thumbnails (no server thumbnails).
-- **Host / Root tools:** invite by username (with inline create + secret link), change roles, remove members, force-finish an open turn, transfer host, delete game, and Root panel for all players/games + token rotation.
+- **Frame finish (2-step):** the top-right "Finish drawing" button enters Camera Mode (pan/zoom only + exact 3:2 viewfinder), then the camera toolbar's "Finish drawing" (or Enter) saves the camera view and crop and closes the frame.
+- **Playback & Mural:** animated frame stepping with camera interpolation, compact playback controls while drawing, and client-side rasterized mural cards (including the in-progress drawing, no server thumbnails).
+- **Invitations & players:** inviting an existing player creates a pending invitation they can accept or decline in the folder. Players can rename themselves and rotate their own secret link from Player Settings; root can manage players from the Root Admin panel. Removing a qualifying game-created player deletes the player and frees the username.
+- **Host / Root tools:** invite by username (with inline create + secret link), change roles, remove members, force-finish an open turn, transfer host, delete game, manage generic sharing, and Root Admin panel for all players/games + token rotation. Confirmation prompts use in-app styled dialogs instead of native browser alerts.
 
 ## Tests
 
@@ -86,7 +90,7 @@ Production output is written to `frontend/dist/` with relative asset paths (`ass
 # Backend integration tests
 cd backend && cargo test
 
-# Frontend unit tests (binary codec, simplification, hit testing)
+# Frontend unit tests (binary codec, simplification, hit testing, selection)
 cd frontend && npm test
 
 # Type check + production build
@@ -96,6 +100,6 @@ cd frontend && npm run typecheck && npm run build
 ## Documentation
 
 - `docs/house_drawing_game_specification.md` — product and UX rules
-- `docs/implementation_plan.md` — architecture and endpoint plan
+- `docs/implementation_plan.md` — original architecture and endpoint plan (see AGENTS.md for current realtime/share contracts)
 - `docs/agent_implementation_guide.md` — exact contracts, invariants, pitfalls
 - `AGENTS.md` — implementation/UI notes for future agents

@@ -72,3 +72,64 @@ export function findTopHit(
   }
   return null;
 }
+
+/** Returns true when a stroke's centerline (or a single point's width) meets the rectangle. */
+export function strokeIntersectsRect(
+  stroke: Stroke,
+  rect: [number, number, number, number],
+): boolean {
+  const [rx1, ry1, rx2, ry2] = rect;
+  const [minX, minY, maxX, maxY] = stroke.bbox;
+  if (maxX < rx1 || minX > rx2 || maxY < ry1 || minY > ry2) return false;
+  const points = stroke.points;
+  if (points.length === 0) return false;
+  const inside = (x: number, y: number) =>
+    x >= rx1 && x <= rx2 && y >= ry1 && y <= ry2;
+  if (points.length === 1) {
+    const p = points[0];
+    const half = (stroke.baseWidth * p.widthScale) / 128 / 2;
+    return (
+      p.x >= rx1 - half &&
+      p.x <= rx2 + half &&
+      p.y >= ry1 - half &&
+      p.y <= ry2 + half
+    );
+  }
+  const segmentIntersects = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+  ): boolean => {
+    const dx = bx - ax;
+    const dy = by - ay;
+    let t0 = 0;
+    let t1 = 1;
+    const clip = (p: number, q: number): boolean => {
+      if (p === 0) return q >= 0;
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+      return true;
+    };
+    return (
+      clip(-dx, ax - rx1) &&
+      clip(dx, rx2 - ax) &&
+      clip(-dy, ay - ry1) &&
+      clip(dy, ry2 - ay)
+    );
+  };
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (inside(p.x, p.y)) return true;
+    if (i === 0) continue;
+    const prev = points[i - 1];
+    if (segmentIntersects(prev.x, prev.y, p.x, p.y)) return true;
+  }
+  return false;
+}

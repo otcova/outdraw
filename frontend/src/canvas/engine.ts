@@ -203,6 +203,7 @@ export class CanvasEngine {
   private strokes: Stroke[] = [];
   private preview: Stroke | null = null;
   private selectionBounds: [number, number, number, number] | null = null;
+  private marqueeBounds: [number, number, number, number] | null = null;
   private rafId = 0;
   private resizeObserver: ResizeObserver;
 
@@ -267,6 +268,11 @@ export class CanvasEngine {
 
   setSelectionBounds(bounds: [number, number, number, number] | null): void {
     this.selectionBounds = bounds;
+    this.invalidate();
+  }
+
+  setMarqueeBounds(bounds: [number, number, number, number] | null): void {
+    this.marqueeBounds = bounds;
     this.invalidate();
   }
 
@@ -368,6 +374,24 @@ export class CanvasEngine {
     }
   }
 
+  private drawMarqueeOverlay(): void {
+    const bounds = this.marqueeBounds;
+    if (!bounds) return;
+    const ctx = this.ctx;
+    const inv = 1 / this.camera.zoom;
+    const [minX, minY, maxX, maxY] = bounds;
+    const w = Math.max(0, maxX - minX);
+    const h = Math.max(0, maxY - minY);
+    ctx.save();
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.09)';
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 1.25 * inv;
+    ctx.setLineDash([5 * inv, 3 * inv]);
+    ctx.fillRect(minX, minY, w, h);
+    ctx.strokeRect(minX, minY, w, h);
+    ctx.restore();
+  }
+
   private drawSelectionOverlay(): void {
     const bounds = this.selectionBounds;
     if (!bounds) return;
@@ -454,6 +478,7 @@ export class CanvasEngine {
       drawStroke(ctx, this.preview);
       ctx.globalAlpha = 1;
     }
+    this.drawMarqueeOverlay();
     this.drawSelectionOverlay();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
