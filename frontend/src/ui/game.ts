@@ -110,7 +110,7 @@ export class GameView {
   private input: InputController;
   private toolbar: Toolbar;
   private playback: PlaybackController;
-  private mosaic: MuralView;
+  private mural: MuralView;
   private settings: SettingsModal;
 
   private tool: ToolState = {
@@ -274,17 +274,13 @@ export class GameView {
       onRedo: () => {
         void this.performRedo();
       },
-      onFinishDrawing: () => this.enterCameraMode(),
-      onTakePicture: () => {
-        void this.takePicture();
+      onCameraFinish: () => {
+        void this.finishCameraFrame();
       },
       onBackToDrawing: () => {
         this.cameraMode = false;
         this.forceFinishMode = false;
         this.updateUI();
-      },
-      onReopen: () => {
-        void this.performReopen();
       },
     }, this.container);
 
@@ -294,7 +290,7 @@ export class GameView {
       onNext: () => this.jumpToFrame(this.viewingFrameIndex + 1, true),
     });
 
-    this.mosaic = new MuralView(this.overlayRoot);
+    this.mural = new MuralView(this.overlayRoot);
 
     this.settings = new SettingsModal(this.overlayRoot, this.api, {
       refreshMeta: () => this.refreshMeta(),
@@ -357,7 +353,7 @@ export class GameView {
     this.toolbar.destroy();
     this.engine.destroy();
     this.settings.destroy();
-    this.mosaic.hide();
+    this.mural.hide();
     this.container.remove();
   }
 
@@ -506,7 +502,7 @@ export class GameView {
     if (!this.meta || !this.canPaint()) return false;
     if (
       this.cameraMode ||
-      this.mosaic.isOpen() ||
+      this.mural.isOpen() ||
       this.blockingOp ||
       this.animation
     ) {
@@ -563,7 +559,7 @@ export class GameView {
     if (!this.meta || !this.canPaint()) return false;
     if (
       this.cameraMode ||
-      this.mosaic.isOpen() ||
+      this.mural.isOpen() ||
       this.blockingOp ||
       this.animation ||
       this.pendingWrites > 0
@@ -605,15 +601,6 @@ export class GameView {
     }
     const open = this.getOpenFrame();
     return !open || open.author_id === this.me.id;
-  }
-
-  private canFinishUi(): boolean {
-    return (
-      !!this.meta &&
-      this.canPaint() &&
-      this.isViewingLatest() &&
-      this.isOwnLatestOpenFrame()
-    );
   }
 
   private canReopenUi(): boolean {
@@ -837,9 +824,6 @@ export class GameView {
         cameraMode: false,
         canUndo: false,
         canRedo: false,
-        canFinish: false,
-        canReopen: false,
-        showFinish: false,
         disabled: true,
         cameraDisabled: true,
       });
@@ -854,6 +838,8 @@ export class GameView {
       this.titleMuralBtn.disabled = true;
       this.finishTopBtn.style.display = 'none';
       this.bottomBar.classList.remove('camera-mode');
+      this.bottomDock.classList.remove('has-drawing-tools');
+      this.bottomBar.classList.remove('has-drawing-tools');
       this.closePresencePopover();
       this.presenceBtn.style.display = 'none';
       return;
@@ -876,15 +862,12 @@ export class GameView {
       this.canPaint() &&
       viewingLatest &&
       (!open || open.author_id === this.me.id) &&
-      !this.mosaic.isOpen();
+      !this.mural.isOpen();
     this.toolbar.setVisible(this.cameraMode || drawingAvailable);
     this.toolbar.setState({
       cameraMode: this.cameraMode,
       canUndo: this.canUndoUi(),
       canRedo: this.canRedoUi(),
-      canFinish: this.canFinishUi(),
-      canReopen: this.canReopenUi(),
-      showFinish: false,
       disabled: false,
       cameraDisabled: this.pendingWrites > 0 || this.blockingOp,
     });
@@ -895,6 +878,8 @@ export class GameView {
     this.bottomBar.classList.toggle('camera-mode', this.cameraMode);
     this.playback.setVisible(!this.cameraMode);
     const drawingControlsVisible = !this.cameraMode && drawingAvailable;
+    this.bottomDock.classList.toggle('has-drawing-tools', drawingControlsVisible);
+    this.bottomBar.classList.toggle('has-drawing-tools', drawingControlsVisible);
     this.playback.setCompact(drawingControlsVisible);
     this.playback.update({
       currentIndex: this.viewingFrameIndex,
@@ -951,7 +936,7 @@ export class GameView {
       open.author_id === this.me.id &&
       this.canPaint() &&
       this.isViewingLatest();
-    if (this.cameraMode || this.mosaic.isOpen() || ownDrawableFrame) {
+    if (this.cameraMode || this.mural.isOpen() || ownDrawableFrame) {
       this.presenceBtn.style.display = 'none';
       this.presenceBtn.innerHTML = '';
       this.closePresencePopover();
@@ -989,7 +974,7 @@ export class GameView {
   }
 
   private togglePresencePopover(): void {
-    if (this.cameraMode || this.mosaic.isOpen()) return;
+    if (this.cameraMode || this.mural.isOpen()) return;
     const open = this.presenceOpenTarget();
     const ownDrawable =
       !!open &&
@@ -2134,7 +2119,7 @@ export class GameView {
     this.updateUI();
   }
 
-  private async takePicture(): Promise<void> {
+  private async finishCameraFrame(): Promise<void> {
     if (
       !this.cameraMode ||
       !this.meta ||
@@ -2336,8 +2321,8 @@ export class GameView {
 
   private toggleMural(): void {
     if (!this.meta) return;
-    if (this.mosaic.isOpen()) {
-      this.mosaic.hide();
+    if (this.mural.isOpen()) {
+      this.mural.hide();
       this.updateUI();
       this.renderCurrent();
       return;
@@ -2350,7 +2335,7 @@ export class GameView {
       capture.x + capture.w / 2,
       capture.y + capture.h / 2,
     );
-    this.mosaic.show(
+    this.mural.show(
       this.meta,
       this.actions,
       {
@@ -2379,7 +2364,7 @@ export class GameView {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
-      if (this.mosaic.isOpen() && !this.settings.isOpen()) {
+      if (this.mural.isOpen() && !this.settings.isOpen()) {
         e.preventDefault();
         this.toggleMural();
         return;
@@ -2403,7 +2388,7 @@ export class GameView {
       }
     }
     if (!action) return;
-    const drawingContext = this.canDrawCanvasNow() && !this.mosaic.isOpen();
+    const drawingContext = this.canDrawCanvasNow() && !this.mural.isOpen();
     switch (action) {
       case 'select':
         if (drawingContext) {
@@ -2442,13 +2427,13 @@ export class GameView {
         }
         break;
       case 'undo':
-        if (!this.mosaic.isOpen() && this.canUndoNow()) {
+        if (!this.mural.isOpen() && this.canUndoNow()) {
           e.preventDefault();
           void this.performUndo();
         }
         break;
       case 'redo':
-        if (!this.mosaic.isOpen() && this.canRedoNow()) {
+        if (!this.mural.isOpen() && this.canRedoNow()) {
           e.preventDefault();
           void this.performRedo();
         }
@@ -2465,7 +2450,7 @@ export class GameView {
             this.pendingWrites === 0
           ) {
             e.preventDefault();
-            void this.takePicture();
+            void this.finishCameraFrame();
           }
         } else if (this.canFinishNow()) {
           e.preventDefault();
@@ -2473,13 +2458,13 @@ export class GameView {
         }
         break;
       case 'prev':
-        if (!this.cameraMode && !this.mosaic.isOpen()) {
+        if (!this.cameraMode && !this.mural.isOpen()) {
           e.preventDefault();
           this.jumpToFrame(this.viewingFrameIndex - 1, true);
         }
         break;
       case 'next':
-        if (!this.cameraMode && !this.mosaic.isOpen()) {
+        if (!this.cameraMode && !this.mural.isOpen()) {
           e.preventDefault();
           this.jumpToFrame(this.viewingFrameIndex + 1, true);
         }
@@ -2491,7 +2476,7 @@ export class GameView {
         }
         break;
       case 'settings':
-        if (!this.cameraMode && !this.mosaic.isOpen() && !this.isShareViewer) {
+        if (!this.cameraMode && !this.mural.isOpen() && !this.isShareViewer) {
           e.preventDefault();
           this.openSettings();
         }

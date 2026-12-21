@@ -95,3 +95,33 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   if (text !== undefined) node.textContent = text;
   return node;
 }
+
+
+/**
+ * Escape inside a text input edits the input first: revert to the value it had
+ * when focused, then blur. The modal/global Escape handler only runs on the
+ * next press, after focus has left the input.
+ */
+export function bindTextInputEscape(input: HTMLInputElement): {
+  syncBaseline(): void;
+} {
+  let valueOnFocus = input.value;
+  input.addEventListener('focus', () => {
+    valueOnFocus = input.value;
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!input.readOnly && input.value !== valueOnFocus) {
+      input.value = valueOnFocus;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    input.blur();
+  });
+  return {
+    syncBaseline: () => {
+      valueOnFocus = input.value;
+    },
+  };
+}

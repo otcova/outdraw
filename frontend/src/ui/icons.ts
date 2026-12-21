@@ -113,13 +113,12 @@ export function makeLabeledButton(
 
 /** Colored crossed-pens brand mark used beside the Outdraw wordmark. */
 export function brandMarkup(size = 32): string {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" fill="none" aria-hidden="true">
-    <g transform="translate(50 51.5) rotate(-45)" fill="#2563eb">
-      <path d="M-10.5-16-18-30-2.2-58-2.2-36.21a5.2 5.2 0 1 0 4.4 0L2.2-58 18-30 10.5-16Z"/>
-      <rect x="-10.5" y="16" width="21" height="29" rx="1.5"/>
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="${size}" height="${size}" aria-label="Outdraw">
+    <g transform="translate(50 51.5) rotate(-45)" fill="#2563eb" fill-rule="evenodd" stroke="#2563eb" stroke-width="3.0" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M -10.5 45 Q -10.5 46.5 -9 46.5 L 9 46.5 Q 10.5 46.5 10.5 45 L 10.5 -16 L 18 -30 L 3.5 -58 L 3.5 -36.21 A 6.5 6.5 0 1 1 -3.5 -36.21 L -3.5 -58 L -18 -30 L -10.5 -16 Z"/>
     </g>
-    <g transform="translate(50 51.5) rotate(45)" fill="#f97316">
-      <path d="M-10.5 45V-16L-18-30-2.2-58-2.2-36.21a5.2 5.2 0 1 0 4.4 0L2.2-58 18-30 10.5-16v61Z"/>
+    <g transform="translate(50 51.5) rotate(45)" fill="#f97316" fill-rule="evenodd" stroke="#f97316" stroke-width="3.0" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M -10.5 45 Q -10.5 46.5 -9 46.5 L 9 46.5 Q 10.5 46.5 10.5 45 L 10.5 -16 L 18 -30 L 3.5 -58 L 3.5 -36.21 A 6.5 6.5 0 1 1 -3.5 -36.21 L -3.5 -58 L -18 -30 L -10.5 -16 Z"/>
     </g>
   </svg>`;
 }

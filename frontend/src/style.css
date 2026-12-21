@@ -158,7 +158,7 @@ select {
   color: var(--text);
   background: #fff;
   min-width: 0;
-  flex: 1 1 180px;
+  flex: 1 1 150px;
 }
 .text-input:focus,
 .select-input:focus {
@@ -1479,7 +1479,7 @@ select {
   color: #3b3a35;
 }
 .sharing-section .link-input {
-  flex: 1 1 220px;
+  flex: 1 1 150px;
   min-width: 0;
 }
 .modal-head {
@@ -1921,15 +1921,16 @@ select {
     max-width: 86px;
   }
   .bottom-dock {
-    bottom: 0;
-    padding: 0;
+    bottom: max(10px, env(safe-area-inset-bottom));
+    padding: 0 8px;
   }
   .bottom-bar {
-    width: 100%;
-    max-width: 100vw;
-    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
-    border-radius: 14px 14px 0 0;
-    box-shadow: 0 -3px 16px rgba(30, 28, 20, 0.12);
+    width: auto;
+    max-width: calc(100vw - 16px);
+    justify-content: center;
+    padding: 6px 10px;
+    border-radius: 15px;
+    box-shadow: var(--shadow);
   }
   .bottom-bar.camera-mode {
     width: auto;
@@ -2028,26 +2029,20 @@ select {
 }
 
 @media (max-width: 400px) {
-  .bottom-bar {
+  .bottom-dock.has-drawing-tools {
+    bottom: 0;
+    padding: 0;
+  }
+  .bottom-dock.has-drawing-tools .bottom-bar:not(.camera-mode) {
+    width: 100%;
+    max-width: 100vw;
     padding: 5px 6px calc(5px + env(safe-area-inset-bottom));
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -3px 16px rgba(30, 28, 20, 0.12);
   }
-  .bottom-bar .tool-btn.icon-only,
-  .bottom-bar .playback-btn.icon-only {
-    width: 30px;
-    height: 30px;
-  }
-  .toolbar-group {
-    gap: 2px;
-  }
-  .embedded-icon-btn {
-    width: 28px;
-    height: 28px;
-  }
-  .top-title {
-    max-width: 70px;
-  }
-  .playback-label {
-    min-width: 36px;
+  .bottom-dock.has-drawing-tools .bottom-bar:not(.camera-mode) .toolbar {
+    margin-left: 4px;
+    padding-left: 4px;
   }
 }
 
@@ -2067,6 +2062,21 @@ select {
 }
 
 @media (max-width: 350px) {
+  .bottom-bar .tool-btn.icon-only,
+  .bottom-bar .playback-btn.icon-only {
+    width: 30px;
+    height: 30px;
+  }
+  .toolbar-group {
+    gap: 2px;
+  }
+  .embedded-icon-btn {
+    width: 28px;
+    height: 28px;
+  }
+  .playback-label {
+    min-width: 36px;
+  }
   .presence-verb {
     display: none;
   }

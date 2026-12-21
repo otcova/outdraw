@@ -22,11 +22,11 @@ frontend/                 Vanilla TypeScript + HTML5 Canvas (bundled by rsbuild)
     binary.ts             Compact binary stroke/action codec
     types.ts              Shared interfaces
     style.css             UI styles (responsive, dvh/safe-area aware)
-    canvas/               engine.ts, input.ts, simplify.ts, hitTest.ts
+    canvas/               engine.ts, camera.ts, input.ts, simplify.ts, hitTest.ts
     ui/                   folder.ts, playerSettings.ts, confirm.ts, toolbar.ts,
                           playback.ts, mural.ts, settings.ts, shortcuts.ts,
                           game.ts, utils.ts, icons.ts
-  tests/binary.test.mjs   Codec / simplification / hit-test/selection unit tests
+  tests/binary.test.mjs   Codec / simplification / hit-test / selection / camera-fit tests
 docs/                     Specification, implementation plan, agent guide
 AGENTS.md                 Commands, invariants, frontend/UI notes for agents
 ```
@@ -82,7 +82,8 @@ Production output is written to `frontend/dist/` with relative asset paths (`ass
 - **Frame finish (2-step):** the top-right "Finish drawing" button enters Camera Mode (pan/zoom only + exact 3:2 viewfinder), then the camera toolbar's "Finish drawing" (or Enter) saves the camera view and crop and closes the frame. Saved frames fit the current viewport on replay across desktop and mobile. Host/root can "Frame and finish" another player's open drawing and can edit another player's latest finished drawing.
 - **Playback & Mural:** animated frame stepping with camera interpolation, compact playback controls while drawing, and client-side rasterized mural cards (including the in-progress drawing, no server thumbnails).
 - **Invitations & players:** inviting an existing player creates a pending invitation they can accept or decline in the folder. Players can rename themselves and rotate their own secret link from Player Settings; root can manage players from the Root Admin panel. Removing a qualifying game-created player deletes the player and frees the username.
-- **Host / Root tools:** invite by username (with inline create + secret link), change roles, remove members, force-finish an open turn, transfer host, delete game, manage generic sharing, and Root Admin panel for all players/games + token rotation. Confirmation prompts use in-app styled dialogs instead of native browser alerts.
+- **Host / Root tools:** invite by username (with inline create + secret link), change roles, remove members, frame and force-finish an open turn, transfer host, delete game, manage generic sharing, and Root Admin panel for all players/games + token rotation. Confirmation prompts use in-app styled dialogs instead of native browser alerts.
+- **Editing details:** the game title auto-saves after a short pause, on Enter, or on blur. Escape inside a text input first reverts that input to its focus-time value and blurs it, then a second Escape closes the modal. Mobile drawing controls are 32px (30px under 350px), centered in a floating dock or a full-width bar only at 400px and below while drawing controls are shown.
 
 ## Tests
 

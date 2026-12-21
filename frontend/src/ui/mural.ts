@@ -34,8 +34,9 @@ export class MuralView {
       'icon-btn mural-back-btn',
     );
     backBtn.addEventListener('click', () => {
+      const onClose = this.onCloseCallback;
       this.hide();
-      this.onCloseCallback?.();
+      onClose?.();
     });
     header.appendChild(backBtn);
 

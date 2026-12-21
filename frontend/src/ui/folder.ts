@@ -9,7 +9,7 @@ import { brandMarkup, makeIconButton, makeLabeledButton, setIcon } from './icons
 import { PlayerSettingsModal } from './playerSettings';
 import { eventToBinding, loadShortcuts } from './shortcuts';
 import { confirmDialog } from './confirm';
-import { copyText, el, formatRelativeTime, playerUrl } from './utils';
+import { bindTextInputEscape, copyText, el, formatRelativeTime, playerUrl } from './utils';
 import { RealtimeClient } from '../realtime';
 
 export interface FolderCallbacks {
@@ -250,6 +250,7 @@ export class FolderView {
     this.newGameInput.type = 'text';
     this.newGameInput.placeholder = 'e.g. Tower War';
     this.newGameInput.maxLength = 120;
+    bindTextInputEscape(this.newGameInput);
     newForm.appendChild(this.newGameInput);
     this.newGameError = el('div', 'inline-error');
     this.newGameError.style.display = 'none';
@@ -444,6 +445,7 @@ export class FolderView {
     playerNameInput.type = 'text';
     playerNameInput.placeholder = 'New player username';
     playerNameInput.maxLength = 48;
+    bindTextInputEscape(playerNameInput);
     const rootCheck = el('label', 'checkbox-label');
     const rootCheckbox = el('input');
     rootCheckbox.type = 'checkbox';
@@ -492,6 +494,7 @@ export class FolderView {
       input.type = 'text';
       input.readOnly = true;
       input.value = link;
+      bindTextInputEscape(input);
       const copyBtn = makeIconButton(
         'copy',
         'Copy secret link',

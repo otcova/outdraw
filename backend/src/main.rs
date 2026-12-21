@@ -1,10 +1,10 @@
 use std::net::SocketAddr;
 
-use house_draw_backend::db;
-use house_draw_backend::{build_app, init_root, AppState};
+use outdraw_backend::db;
+use outdraw_backend::{build_app, init_root, AppState};
 
 fn print_usage() {
-    eprintln!("Usage: house-draw-backend [--port <port>] [--db <path>] [--init-root <username>]");
+    eprintln!("Usage: outdraw-backend [--port <port>] [--db <path>] [--init-root <username>]");
 }
 
 #[tokio::main]

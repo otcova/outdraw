@@ -316,8 +316,8 @@ The viewfinder saves its centered world rectangle as `cam_x/cam_y/cam_zoom/cam_w
 1. User clicks **"Finish Drawing"** -> UI enters `CAMERA_MODE`:
    * Drawing/erasing is disabled; panning/zooming remains enabled.
    * Show a subtle viewfinder frame overlay on screen with helper text: *"Frame your shot for the comic history"*.
-   * Toolbar swaps to **"Take Picture"** (primary button) and **"Back to Drawing"**.
-2. User clicks **"Take Picture"** -> sends `POST /frames/finish` with `{ cam_x, cam_y, cam_zoom }`.
+   * Toolbar swaps to **"Finish drawing"** (primary button) and **"Back to Drawing"**.
+2. User clicks **"Finish drawing"** -> sends `POST /frames/finish` with `{ cam_x, cam_y, cam_zoom, cam_w, cam_h }`.
 
 ### 6.6 Client-Side Redo Stack
 * Keep `redoStack: Action[]` in memory only (cleared whenever the user draws a new stroke or switches games).

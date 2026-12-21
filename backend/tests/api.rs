@@ -1,8 +1,8 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
-use house_draw_backend::db;
-use house_draw_backend::{build_app, init_root, AppState};
+use outdraw_backend::db;
+use outdraw_backend::{build_app, init_root, AppState};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -159,7 +159,7 @@ async fn accept_invitation(app: &Router, game_id: i64, token: &str) {
 
 #[test]
 fn init_root_creates_22_char_token_and_is_idempotent() {
-    let tmp = std::env::temp_dir().join(format!("house-draw-test-{}.db", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("outdraw-test-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let path = tmp.to_str().unwrap();
     let conn = db::open(path).unwrap();

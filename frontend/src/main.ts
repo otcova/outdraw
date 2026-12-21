@@ -5,6 +5,7 @@ import { FolderView } from './ui/folder';
 import { GameView } from './ui/game';
 import { el } from './ui/utils';
 import { brandMarkup } from './ui/icons';
+import { bindTextInputEscape } from './ui/utils';
 
 const app = document.getElementById('app');
 if (!app) {
@@ -60,6 +61,7 @@ function renderLanding(message?: string): void {
   const input = el('input', 'text-input');
   input.type = 'text';
   input.placeholder = 'Paste your secret player link or token';
+  bindTextInputEscape(input);
   const btn = el('button', 'tool-btn primary', 'Open');
   btn.type = 'submit';
   form.appendChild(input);

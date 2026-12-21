@@ -6,7 +6,7 @@ import {
   type ShortcutEditorResult,
 } from './shortcuts';
 import { confirmDialog } from './confirm';
-import { copyText, el, playerUrl } from './utils';
+import { bindTextInputEscape, copyText, el, playerUrl } from './utils';
 
 export interface PlayerSettingsTarget {
   id: number;
@@ -132,6 +132,7 @@ export class PlayerSettingsModal {
     usernameInput.type = 'text';
     usernameInput.value = target.username;
     usernameInput.maxLength = 48;
+    bindTextInputEscape(usernameInput);
     const saveNameBtn = makeIconButton(
       'check',
       'Save username',
@@ -156,6 +157,7 @@ export class PlayerSettingsModal {
     linkInput.type = 'text';
     linkInput.readOnly = true;
     linkInput.value = link;
+    bindTextInputEscape(linkInput);
     const copyBtn = makeIconButton(
       'copy',
       'Copy secret link',

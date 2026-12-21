@@ -6,7 +6,7 @@ import {
   type ShortcutEditorResult,
 } from './shortcuts';
 import { confirmDialog } from './confirm';
-import { copyText, el, playerUrl } from './utils';
+import { bindTextInputEscape, copyText, el, playerUrl } from './utils';
 
 export interface SettingsCallbacks {
   refreshMeta(): Promise<GameMeta | null>;
@@ -39,6 +39,11 @@ export class SettingsModal {
   private createdInviteLink: string | null = null;
   private createdLinks = new Map<number, string>();
   private shortcutEditor: ShortcutEditorResult | null = null;
+  private titleInput: HTMLInputElement | null = null;
+  private titleSaveTimer: number | null = null;
+  private titleSaving = false;
+  private pendingTitleSave: string | null = null;
+  private titleEscapeSync: (() => void) | null = null;
   private onWindowKey = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return;
     if (this.transferOverlay.style.display !== 'none') {
@@ -93,7 +98,11 @@ export class SettingsModal {
   }
 
   close(): void {
+    this.flushTitleEdit();
     this.openFlag = false;
+    this.clearTitleSaveTimer();
+    this.titleInput = null;
+    this.titleEscapeSync = null;
     this.closeTransferModal();
     this.shortcutEditor?.destroy();
     this.shortcutEditor = null;
@@ -106,6 +115,7 @@ export class SettingsModal {
 
   destroy(): void {
     this.close();
+    this.clearTitleSaveTimer();
     window.removeEventListener('keydown', this.onWindowKey);
     this.overlay.remove();
     this.transferOverlay.remove();
@@ -124,6 +134,9 @@ export class SettingsModal {
     const canHost = meta.is_host || me.is_root;
     this.shortcutEditor?.destroy();
     this.shortcutEditor = null;
+    this.clearTitleSaveTimer();
+    this.titleInput = null;
+    this.titleEscapeSync = null;
     this.body.innerHTML = '';
 
     if (this.notice) {
@@ -141,19 +154,29 @@ export class SettingsModal {
       titleInput.type = 'text';
       titleInput.value = meta.title;
       titleInput.maxLength = 120;
-      const saveBtn = el('button', 'tool-btn', 'Save Title');
-      saveBtn.type = 'button';
-      saveBtn.addEventListener('click', () => {
-        void this.saveTitle(titleInput.value, saveBtn);
+      this.titleEscapeSync = bindTextInputEscape(titleInput).syncBaseline;
+      titleInput.addEventListener('input', () => {
+        this.scheduleTitleSave(titleInput.value);
       });
       titleInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
-          void this.saveTitle(titleInput.value, saveBtn);
+          this.clearTitleSaveTimer();
+          titleInput.blur();
         }
       });
+      titleInput.addEventListener('blur', () => {
+        this.clearTitleSaveTimer();
+        if (!this.meta) return;
+        const trimmed = titleInput.value.trim();
+        if (!trimmed) {
+          titleInput.value = this.meta.title;
+          return;
+        }
+        if (trimmed !== this.meta.title) void this.saveTitle(trimmed);
+      });
+      this.titleInput = titleInput;
       row.appendChild(titleInput);
-      row.appendChild(saveBtn);
       titleSec.appendChild(row);
     } else {
       titleSec.appendChild(el('div', 'settings-readonly-value', meta.title));
@@ -169,6 +192,7 @@ export class SettingsModal {
     shareInput.type = 'text';
     shareInput.readOnly = true;
     shareInput.value = shareUrl;
+    bindTextInputEscape(shareInput);
     shareRow.appendChild(shareInput);
     const shareCopyBtn = makeIconButton(
       'copy',
@@ -303,6 +327,7 @@ export class SettingsModal {
         linkInput.type = 'text';
         linkInput.readOnly = true;
         linkInput.value = linkUrl;
+        bindTextInputEscape(linkInput);
         const copyBtn = makeIconButton(
           'copy',
           'Copy secret link',
@@ -325,6 +350,7 @@ export class SettingsModal {
       nameInput.type = 'text';
       nameInput.placeholder = 'Invite by username';
       nameInput.maxLength = 48;
+      bindTextInputEscape(nameInput);
       const roleSelect = el('select', 'select-input');
       roleSelect.innerHTML =
         '<option value="painter">Painter</option><option value="spectator">Spectator</option>';
@@ -501,22 +527,65 @@ export class SettingsModal {
     this.transferOverlay.innerHTML = '';
   }
 
-  private async saveTitle(title: string, btn: HTMLButtonElement): Promise<void> {
-    const trimmed = title.trim();
+  private clearTitleSaveTimer(): void {
+    if (this.titleSaveTimer !== null) {
+      window.clearTimeout(this.titleSaveTimer);
+      this.titleSaveTimer = null;
+    }
+  }
+
+  private scheduleTitleSave(value: string): void {
+    this.clearTitleSaveTimer();
+    const trimmed = value.trim();
+    if (!this.meta || !trimmed || trimmed === this.meta.title) return;
+    this.titleSaveTimer = window.setTimeout(() => {
+      this.titleSaveTimer = null;
+      void this.saveTitle(trimmed);
+    }, 700);
+  }
+
+  private flushTitleEdit(): void {
+    this.clearTitleSaveTimer();
+    const input = this.titleInput;
+    if (!input?.isConnected || !this.meta) return;
+    const trimmed = input.value.trim();
     if (!trimmed) {
-      this.notice = { text: 'Title cannot be empty.', tone: 'error' };
-      this.render();
+      input.value = this.meta.title;
       return;
     }
-    btn.disabled = true;
+    if (trimmed !== this.meta.title) void this.saveTitle(trimmed);
+  }
+
+  private async saveTitle(title: string): Promise<void> {
+    if (!this.meta) return;
+    const trimmed = title.trim();
+    if (!trimmed || trimmed === this.meta.title) return;
+    if (this.titleSaving) {
+      this.pendingTitleSave = trimmed;
+      return;
+    }
+    this.titleSaving = true;
     try {
       await this.api.patchGame(this.gameId, { title: trimmed });
-      this.notice = null;
+      if (!this.meta) return;
+      this.meta.title = trimmed;
       this.callbacks.onTitleUpdated?.(trimmed);
-      await this.refresh();
+      if (this.titleInput?.isConnected && this.titleInput.value.trim() === trimmed) {
+        this.titleEscapeSync?.();
+      }
     } catch (err) {
-      this.notice = { text: errorMessage(err), tone: 'error' };
-      this.render();
+      if (this.openFlag) {
+        this.notice = { text: errorMessage(err), tone: 'error' };
+        this.render();
+      }
+      return;
+    } finally {
+      this.titleSaving = false;
+      const queued = this.pendingTitleSave;
+      this.pendingTitleSave = null;
+      if (queued !== null && queued !== this.meta?.title) {
+        void this.saveTitle(queued);
+      }
     }
   }
 

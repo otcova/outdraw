@@ -17,9 +17,6 @@ export interface ToolbarState {
   cameraMode: boolean;
   canUndo: boolean;
   canRedo: boolean;
-  canFinish: boolean;
-  canReopen: boolean;
-  showFinish: boolean;
   disabled: boolean;
   cameraDisabled: boolean;
 }
@@ -28,10 +25,8 @@ export interface ToolbarCallbacks {
   onToolChange(tool: ToolState): void;
   onUndo(): void;
   onRedo(): void;
-  onFinishDrawing(): void;
-  onTakePicture(): void;
   onBackToDrawing(): void;
-  onReopen(): void;
+  onCameraFinish(): void;
 }
 
 const PALETTE: Array<{ hex: string; name: string }> = [
@@ -54,7 +49,8 @@ const PALETTE: Array<{ hex: string; name: string }> = [
 const SIZE_PRESETS = [3, 5, 8, 12, 18, 24];
 const SIZE_MIN = 0.1;
 const SIZE_MAX = 6553.5;
-const CUSTOM_KEY = 'house-draw.custom-colors';
+const CUSTOM_KEY = 'outdraw.custom-colors';
+const LEGACY_CUSTOM_KEY = 'house-draw.custom-colors';
 const LEGACY_RECENT_KEY = 'house-draw.recent-colors';
 const CUSTOM_LIMIT = 14;
 const PALETTE_RGB = new Set(PALETTE.map((entry) => entry.hex.toLowerCase()));
@@ -177,6 +173,13 @@ function loadCustomColors(): RGBA[] {
     }
     if (!raw) {
       try {
+        raw = localStorage.getItem(LEGACY_CUSTOM_KEY);
+      } catch {
+        raw = null;
+      }
+    }
+    if (!raw) {
+      try {
         raw = localStorage.getItem(LEGACY_RECENT_KEY);
       } catch {
         raw = null;
@@ -233,7 +236,7 @@ export class Toolbar {
   private sizeCurrentInput: HTMLInputElement;
   private undoBtn: HTMLButtonElement;
   private redoBtn: HTMLButtonElement;
-  private takePictureBtn: HTMLButtonElement;
+  private cameraFinishBtn: HTMLButtonElement;
   private backBtn: HTMLButtonElement;
   private swatches: Array<{ hex: string; button: HTMLButtonElement }> = [];
   private sizeOptions: Array<{ value: number; button: HTMLButtonElement }> = [];
@@ -318,14 +321,14 @@ export class Toolbar {
     this.backBtn = makeIconButton('arrow-left', 'Back to drawing');
     this.cameraGroup.appendChild(this.backBtn);
 
-    this.takePictureBtn = makeLabeledButton(
+    this.cameraFinishBtn = makeLabeledButton(
       'finish',
       'Finish drawing',
       'Finish drawing so others can see it',
       18,
       'tool-btn labeled primary',
     );
-    this.cameraGroup.appendChild(this.takePictureBtn);
+    this.cameraGroup.appendChild(this.cameraFinishBtn);
 
     // Color palette popover: default palette and custom colors.
     this.colorPopover = el('div', 'toolbar-popover color-popover');
@@ -776,7 +779,7 @@ export class Toolbar {
     this.sizeBtn.addEventListener('click', () => this.toggleSizePalette());
     this.bindHoldButton(this.undoBtn, () => this.callbacks.onUndo());
     this.bindHoldButton(this.redoBtn, () => this.callbacks.onRedo());
-    this.takePictureBtn.addEventListener('click', () => this.callbacks.onTakePicture());
+    this.cameraFinishBtn.addEventListener('click', () => this.callbacks.onCameraFinish());
     this.backBtn.addEventListener('click', () => this.callbacks.onBackToDrawing());
   }
 
@@ -969,7 +972,7 @@ export class Toolbar {
     );
     this.undoBtn.title = this.withShortcut('Undo', 'undo');
     this.redoBtn.title = this.withShortcut('Redo', 'redo');
-    this.takePictureBtn.title = this.withShortcut(
+    this.cameraFinishBtn.title = this.withShortcut(
       'Finish drawing so others can see it',
       'finish',
     );
@@ -1009,7 +1012,7 @@ export class Toolbar {
     this.eyedropperBtn.disabled = state.disabled;
     this.colorBtn.disabled = state.disabled;
     this.sizeBtn.disabled = state.disabled;
-    this.takePictureBtn.disabled = state.cameraDisabled;
+    this.cameraFinishBtn.disabled = state.cameraDisabled;
     this.backBtn.disabled = state.cameraDisabled;
   }
 

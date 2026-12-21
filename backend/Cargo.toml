@@ -1,5 +1,5 @@
 [package]
-name = "house-draw-backend"
+name = "outdraw-backend"
 version = "0.1.0"
 edition = "2021"
 
