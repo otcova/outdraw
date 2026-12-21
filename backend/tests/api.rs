@@ -905,3 +905,125 @@ async fn spectator_share_link_is_read_only_and_rotates_with_saved_crop() {
     .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn host_can_edit_others_latest_frame_and_frame_force_finish() {
+    let (app, root_id, root_token) = test_app();
+    let game_id = create_game(&app, &root_token, "Host Editing").await;
+    let (_, alice_token) = create_player(&app, &root_token, "alice").await;
+    let inv = invite(&app, &root_token, game_id, "alice", "painter").await;
+    assert_eq!(inv["role"], "painter");
+    accept_invitation(&app, game_id, &alice_token).await;
+
+    // Alice draws and finishes a frame.
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/start"),
+        Some(&alice_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/actions"),
+        Some(&alice_token),
+        Some(stroke_action_body(9.0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/finish"),
+        Some(&alice_token),
+        Some(json!({"cam_x": 2.0, "cam_y": 3.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The host reopens Alice's latest frame and claims it for editing.
+    let (status, reopened) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/reopen"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    let (_, meta) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/games/{game_id}/meta"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    assert_eq!(meta["frames"][0]["is_open"], true);
+    assert_eq!(meta["frames"][0]["author_id"], root_id);
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/actions"),
+        Some(&root_token),
+        Some(stroke_action_body(11.0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/finish"),
+        Some(&root_token),
+        Some(json!({"cam_x": 2.0, "cam_y": 3.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Alice starts another frame and the host force-finishes it with a crop.
+    let (status, _) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/start"),
+        Some(&alice_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/actions"),
+        Some(&alice_token),
+        Some(stroke_action_body(15.0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, forced) = request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/force-finish"),
+        Some(&root_token),
+        Some(json!({"cam_x": 7.0, "cam_y": 8.0, "cam_zoom": 1.5, "cam_w": 240.0, "cam_h": 160.0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{forced}");
+    let (_, meta) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/games/{game_id}/meta"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    let frame = &meta["frames"][1];
+    assert_eq!(frame["is_open"], false);
+    assert_eq!(frame["cam_x"], 7.0);
+    assert_eq!(frame["cam_y"], 8.0);
+    assert_eq!(frame["cam_zoom"], 1.5);
+    assert_eq!(frame["cam_w"], 240.0);
+    assert_eq!(frame["cam_h"], 160.0);
+}

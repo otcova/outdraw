@@ -17,6 +17,7 @@ import type {
   ToolState,
 } from '../types';
 import { CanvasEngine, fitCameraToStrokes } from '../canvas/engine';
+import { fitCameraToCrop } from '../canvas/camera';
 import { InputController } from '../canvas/input';
 import { findTopHit, strokeIntersectsRect } from '../canvas/hitTest';
 import { MuralView } from './mural';
@@ -97,7 +98,6 @@ export class GameView {
   private titleEl: HTMLSpanElement;
   private titleMuralBtn: HTMLButtonElement;
   private finishTopBtn: HTMLButtonElement;
-  private topLeftSep: HTMLSpanElement;
   private settingsBtn: HTMLButtonElement;
   private isShareViewer = false;
   private shareToken: string | null = null;
@@ -127,6 +127,7 @@ export class GameView {
   private renderedCutoff = -1;
   private redoStack: Action[] = [];
   private cameraMode = false;
+  private forceFinishMode = false;
   private realtime: RealtimeClient | null = null;
   private realtimeDebounce: number | null = null;
   private syncQueued = false;
@@ -209,8 +210,6 @@ export class GameView {
     );
     this.titleMuralBtn.addEventListener('click', () => this.toggleMural());
     topLeft.appendChild(this.titleMuralBtn);
-    this.topLeftSep = el('span', 'top-pill-sep');
-    topLeft.appendChild(this.topLeftSep);
     this.titleEl = el('span', 'top-title', 'Loading…');
     topLeft.appendChild(this.titleEl);
     this.container.appendChild(topLeft);
@@ -281,6 +280,7 @@ export class GameView {
       },
       onBackToDrawing: () => {
         this.cameraMode = false;
+        this.forceFinishMode = false;
         this.updateUI();
       },
       onReopen: () => {
@@ -451,8 +451,8 @@ export class GameView {
   }
 
   private captureViewport(): { x: number; y: number; w: number; h: number } {
-    const width = window.innerWidth;
-    const height = window.visualViewport?.height ?? window.innerHeight;
+    const width = this.engine.width;
+    const height = this.engine.height;
     const mobile = width <= 760;
     const side = mobile ? 14 : 24;
     const top = mobile ? 112 : 76;
@@ -700,10 +700,18 @@ export class GameView {
     }
     this.titleEl.textContent = newMeta.title;
     if (this.cameraMode) {
-      const ownOpen = newMeta.frames.some(
-        (f) => f.is_open && f.author_id === this.me.id,
-      );
-      if (!ownOpen) this.cameraMode = false;
+      if (this.forceFinishMode) {
+        const anyOpen = newMeta.frames.some((f) => f.is_open);
+        if (!anyOpen) {
+          this.cameraMode = false;
+          this.forceFinishMode = false;
+        }
+      } else {
+        const ownOpen = newMeta.frames.some(
+          (f) => f.is_open && f.author_id === this.me.id,
+        );
+        if (!ownOpen) this.cameraMode = false;
+      }
     }
   }
 
@@ -763,16 +771,16 @@ export class GameView {
     }
   }
 
+  private cameraForFrame(frame: FrameInfo): Camera {
+    return fitCameraToCrop(frame, this.engine.width, this.engine.height);
+  }
+
   private recoverCamera(): void {
     const frames = this.meta?.frames ?? [];
     if (frames.length > 0) {
       const latest = frames[frames.length - 1];
       if (!latest.is_open) {
-        this.engine.setCamera({
-          x: latest.cam_x,
-          y: latest.cam_y,
-          zoom: latest.cam_zoom > 0 ? latest.cam_zoom : 1,
-        });
+        this.engine.setCamera(this.cameraForFrame(latest));
         return;
       }
       const visible = this.computeVisibleStrokes(this.actions.length - 1);
@@ -785,11 +793,7 @@ export class GameView {
       }
       const prevFinal = [...frames].reverse().find((f) => !f.is_open);
       if (prevFinal) {
-        this.engine.setCamera({
-          x: prevFinal.cam_x,
-          y: prevFinal.cam_y,
-          zoom: prevFinal.cam_zoom > 0 ? prevFinal.cam_zoom : 1,
-        });
+        this.engine.setCamera(this.cameraForFrame(prevFinal));
         return;
       }
     }
@@ -849,7 +853,6 @@ export class GameView {
       this.settingsBtn.style.display = 'none';
       this.titleMuralBtn.disabled = true;
       this.finishTopBtn.style.display = 'none';
-      this.topLeftSep.style.display = 'none';
       this.bottomBar.classList.remove('camera-mode');
       this.closePresencePopover();
       this.presenceBtn.style.display = 'none';
@@ -889,7 +892,6 @@ export class GameView {
     this.finishTopBtn.disabled = false;
     this.settingsBtn.style.display = showSettings ? '' : 'none';
     this.titleMuralBtn.disabled = this.cameraMode;
-    this.topLeftSep.style.display = this.isShareViewer ? 'none' : '';
     this.bottomBar.classList.toggle('camera-mode', this.cameraMode);
     this.playback.setVisible(!this.cameraMode);
     const drawingControlsVisible = !this.cameraMode && drawingAvailable;
@@ -931,11 +933,22 @@ export class GameView {
     return meta.frames[index] ?? null;
   }
 
+  private presenceOpenTarget(): FrameInfo | null {
+    return this.isViewingLatest() ? this.getOpenFrame() : null;
+  }
+
+  private presenceFinishedTarget(): FrameInfo | null {
+    if (this.presenceOpenTarget()) return null;
+    return this.getViewedFrame();
+  }
+
   private updatePresence(): void {
     if (this.destroyed) return;
-    const open = this.getOpenFrame();
+    const open = this.presenceOpenTarget();
+    const frame = this.presenceFinishedTarget();
     const ownDrawableFrame =
-      open?.author_id === this.me.id &&
+      !!open &&
+      open.author_id === this.me.id &&
       this.canPaint() &&
       this.isViewingLatest();
     if (this.cameraMode || this.mosaic.isOpen() || ownDrawableFrame) {
@@ -944,7 +957,6 @@ export class GameView {
       this.closePresencePopover();
       return;
     }
-    const frame = open ? null : this.getViewedFrame();
     if (!open && !frame) {
       this.presenceBtn.style.display = 'none';
       this.presenceBtn.innerHTML = '';
@@ -953,23 +965,24 @@ export class GameView {
     }
     this.presenceBtn.innerHTML = '';
     const icon = el('span', 'presence-icon');
-    icon.innerHTML = iconMarkup(open ? 'pen' : 'user', 14);
-    const author = open ? open.author_username : frame!.author_username;
-    const name = el('span', 'presence-name', author);
-    const verb = el(
-      'span',
-      'presence-verb',
-      open ? ' is drawing' : ' finished',
-    );
+    icon.innerHTML = iconMarkup(open ? 'pen' : 'drawing', 14);
     const chevron = el('span', 'presence-chevron');
     chevron.innerHTML = iconMarkup('chevron-down', 13);
     this.presenceBtn.appendChild(icon);
-    this.presenceBtn.appendChild(name);
-    this.presenceBtn.appendChild(verb);
+    if (open) {
+      this.presenceBtn.appendChild(
+        el('span', 'presence-name', open.author_username),
+      );
+      this.presenceBtn.appendChild(el('span', 'presence-verb', ' is drawing'));
+      this.presenceBtn.title = `${open.author_username} is drawing`;
+    } else if (frame) {
+      this.presenceBtn.appendChild(el('span', 'presence-prefix', 'Drawn by '));
+      this.presenceBtn.appendChild(
+        el('span', 'presence-name', frame.author_username),
+      );
+      this.presenceBtn.title = `Drawn by ${frame.author_username}`;
+    }
     this.presenceBtn.appendChild(chevron);
-    this.presenceBtn.title = open
-      ? `${author} is drawing`
-      : `${author} finished drawing`;
     this.presenceBtn.style.display = '';
     this.presenceBtn.setAttribute('aria-expanded', String(this.presenceOpen));
     if (this.presenceOpen) this.renderPresencePopover();
@@ -977,13 +990,14 @@ export class GameView {
 
   private togglePresencePopover(): void {
     if (this.cameraMode || this.mosaic.isOpen()) return;
-    const open = this.getOpenFrame();
+    const open = this.presenceOpenTarget();
     const ownDrawable =
-      open?.author_id === this.me.id &&
+      !!open &&
+      open.author_id === this.me.id &&
       this.canPaint() &&
       this.isViewingLatest();
     if (ownDrawable) return;
-    if (!open && !this.getViewedFrame()) return;
+    if (!open && !this.presenceFinishedTarget()) return;
     this.presenceOpen = !this.presenceOpen;
     this.presenceBtn.setAttribute('aria-expanded', String(this.presenceOpen));
     if (this.presenceOpen) this.renderPresencePopover();
@@ -1012,17 +1026,21 @@ export class GameView {
 
   private renderPresencePopover(): void {
     this.presencePopover.innerHTML = '';
-    const open = this.getOpenFrame();
-    const frame = open ? null : this.getViewedFrame();
+    const open = this.presenceOpenTarget();
+    const frame = this.presenceFinishedTarget();
     if (!open && !frame) return;
     const author = open ? open.author_username : frame!.author_username;
     const head = el('div', 'presence-popover-head');
     const title = el('div', 'presence-popover-title');
     const icon = el('span', 'presence-icon');
-    icon.innerHTML = iconMarkup(open ? 'pen' : 'user', 15);
+    icon.innerHTML = iconMarkup(open ? 'pen' : 'drawing', 15);
     title.appendChild(icon);
     title.appendChild(
-      el('span', '', open ? `${author} is drawing` : `${author} finished`),
+      el(
+        'span',
+        '',
+        open ? `${author} is drawing` : `Drawn by ${author}`,
+      ),
     );
     head.appendChild(title);
     const closeBtn = makeIconButton('close', 'Close', 16, 'icon-btn');
@@ -1048,7 +1066,7 @@ export class GameView {
       const started = frame.started_at > 0 ? frame.started_at : frame.updated_at;
       addRow('Started', `${formatRelativeTime(started)} (${formatClock(started)})`);
       addRow(
-        'Finished',
+        'Drawn',
         `${formatRelativeTime(frame.updated_at)} (${formatClock(frame.updated_at)})`,
       );
     }
@@ -1056,14 +1074,15 @@ export class GameView {
 
     if (open) {
       if (this.meta && (this.meta.is_host || this.me.is_root)) {
-        const forceBtn = el(
-          'button',
-          'tool-btn danger presence-force-btn',
-          'Finish current drawing',
+        const forceBtn = makeLabeledButton(
+          'camera',
+          'Frame and finish',
+          'Adjust the viewfinder before finishing this drawing',
+          16,
+          'tool-btn danger labeled presence-force-btn',
         );
-        forceBtn.type = 'button';
         forceBtn.addEventListener('click', () => {
-          void this.forceFinishCurrent(forceBtn);
+          this.enterForceFinishMode();
         });
         this.presencePopover.appendChild(forceBtn);
       } else {
@@ -1076,12 +1095,13 @@ export class GameView {
         );
       }
     } else if (this.canReopenUi()) {
-      const editBtn = el(
-        'button',
-        'tool-btn primary presence-edit-btn',
+      const editBtn = makeLabeledButton(
+        'pen',
         'Edit last drawing',
+        'Edit the last drawing',
+        16,
+        'tool-btn primary labeled presence-edit-btn',
       );
-      editBtn.type = 'button';
       editBtn.disabled = !this.canReopenNow();
       editBtn.addEventListener('click', () => {
         this.closePresencePopover();
@@ -2040,6 +2060,13 @@ export class GameView {
         );
         if (frame) {
           frame.is_open = true;
+          if (
+            frame.author_id !== this.me.id &&
+            (this.meta.is_host || this.me.is_root)
+          ) {
+            frame.author_id = this.me.id;
+            frame.author_username = this.me.username;
+          }
           frame.started_at = Math.floor(Date.now() / 1000);
           frame.updated_at = Math.floor(Date.now() / 1000);
         }
@@ -2063,48 +2090,45 @@ export class GameView {
     }
   }
 
-  private async forceFinishCurrent(btn: HTMLButtonElement): Promise<void> {
-    if (!this.meta || this.blockingOp || this.pendingWrites > 0) return;
+  private enterForceFinishMode(): void {
     if (
-      !(await confirmDialog({
-        title: 'Finish current drawing',
-        message: 'Finish the current player’s drawing now?',
-        confirmLabel: 'Finish drawing',
-        danger: true,
-      }))
+      !this.meta ||
+      this.cameraMode ||
+      this.blockingOp ||
+      this.pendingWrites > 0
     ) {
       return;
     }
-    btn.disabled = true;
-    this.blockingOp = true;
-    this.updateUI();
-    try {
-      await this.api.forceFinish(this.gameId);
-      if (this.destroyed) return;
-      this.blockingOp = false;
-      this.closePresencePopover();
-      this.saveError = false;
-      this.updateWarning();
-      await this.refreshMeta();
-    } catch (err) {
-      if (this.destroyed) return;
-      this.saveError = true;
-      this.updateWarning();
-      if (err instanceof ApiError && !err.isNetwork) {
-        void this.pollInternal(true);
-      }
-    } finally {
-      this.blockingOp = false;
-      if (!this.destroyed) this.updateUI();
+    if (!(this.meta.is_host || this.me.is_root)) return;
+    const open = this.getOpenFrame();
+    if (!open) return;
+    if (this.animation) this.finishAnimationImmediately();
+    this.clearSelection(false);
+    this.closePresencePopover();
+    const visible = this.computeVisibleStrokes(this.actions.length - 1);
+    if (visible.length > 0) {
+      this.engine.setCamera(
+        fitCameraToStrokes(
+          visible.slice(-30),
+          this.engine.width,
+          this.engine.height,
+        ),
+      );
     }
+    this.forceFinishMode = true;
+    this.updateViewfinderLayout();
+    this.cameraMode = true;
+    this.updateUI();
   }
 
   // -------------------------------------------------------------- camera mode
 
   private enterCameraMode(): void {
     if (this.cameraMode || !this.canFinishNow()) return;
+    if (this.animation) this.finishAnimationImmediately();
     this.clearSelection(false);
     this.closePresencePopover();
+    this.forceFinishMode = false;
     this.updateViewfinderLayout();
     this.cameraMode = true;
     this.updateUI();
@@ -2119,32 +2143,46 @@ export class GameView {
     ) {
       return;
     }
+    const force = this.forceFinishMode;
     const open = this.getOpenFrame();
-    if (!open || open.author_id !== this.me.id) {
+    const allowed = force
+      ? !!open && (this.meta.is_host || this.me.is_root)
+      : !!open && open.author_id === this.me.id;
+    if (!allowed) {
       this.cameraMode = false;
+      this.forceFinishMode = false;
       this.updateUI();
       return;
     }
+    const targetFrame = open!;
     this.blockingOp = true;
     this.pendingWrites++;
     try {
       this.updateViewfinderLayout();
       const capture = this.captureViewport();
+      const zoom = this.engine.camera.zoom;
+      const center = this.engine.screenToWorld(
+        capture.x + capture.w / 2,
+        capture.y + capture.h / 2,
+      );
       const cam = {
-        cam_x: this.engine.camera.x,
-        cam_y: this.engine.camera.y,
-        cam_zoom: this.engine.camera.zoom,
-        cam_w: capture.w / this.engine.camera.zoom,
-        cam_h: capture.h / this.engine.camera.zoom,
+        cam_x: center.x,
+        cam_y: center.y,
+        cam_zoom: zoom,
+        cam_w: capture.w / zoom,
+        cam_h: capture.h / zoom,
       };
-      const res = await this.api.finishFrame(this.gameId, cam);
+      const res = force
+        ? await this.api.forceFinish(this.gameId, cam)
+        : await this.api.finishFrame(this.gameId, cam);
       if (this.destroyed) return;
+      const finished = force || ('finished' in res && res.finished);
       this.revision = res.revision;
       if (this.meta) {
         this.meta.revision = res.revision;
-        if (res.finished) {
+        if (finished) {
           const frame = this.meta.frames.find(
-            (f) => f.frame_index === open.frame_index,
+            (f) => f.frame_index === targetFrame.frame_index,
           );
           if (frame) {
             frame.is_open = false;
@@ -2155,12 +2193,12 @@ export class GameView {
             frame.cam_h = cam.cam_h;
             frame.updated_at = Math.floor(Date.now() / 1000);
           }
-          this.cameraMode = false;
         } else {
           this.removeLocalOpenFrame();
         }
       }
       this.cameraMode = false;
+      this.forceFinishMode = false;
       this.saveError = false;
       this.updateWarning();
     } catch (err) {
@@ -2169,6 +2207,7 @@ export class GameView {
       this.updateWarning();
       if (err instanceof ApiError && err.status === 409) {
         this.cameraMode = false;
+        this.forceFinishMode = false;
         void this.pollInternal(true);
       }
     } finally {
@@ -2197,11 +2236,7 @@ export class GameView {
     const toCam: Camera =
       isLatest && targetFrame.is_open
         ? { ...fromCam }
-        : {
-            x: targetFrame.cam_x,
-            y: targetFrame.cam_y,
-            zoom: targetFrame.cam_zoom > 0 ? targetFrame.cam_zoom : 1,
-          };
+        : this.cameraForFrame(targetFrame);
     const fromCutoff = this.renderedCutoff;
     let toCutoff = targetFrame.end_seq;
     if (isLatest) toCutoff = this.actions.length - 1;
@@ -2311,11 +2346,15 @@ export class GameView {
     if (this.animation) this.finishAnimationImmediately();
     const capture = this.captureViewport();
     const zoom = this.engine.camera.zoom > 0 ? this.engine.camera.zoom : 1;
+    const center = this.engine.screenToWorld(
+      capture.x + capture.w / 2,
+      capture.y + capture.h / 2,
+    );
     this.mosaic.show(
       this.meta,
       this.actions,
       {
-        camera: { ...this.engine.camera },
+        camera: { x: center.x, y: center.y, zoom },
         worldWidth: capture.w / zoom,
         worldHeight: capture.h / zoom,
       },
@@ -2417,9 +2456,11 @@ export class GameView {
       case 'finish':
         if (this.cameraMode) {
           const open = this.getOpenFrame();
+          const allowed = this.forceFinishMode
+            ? !!open && !!this.meta && (this.meta.is_host || this.me.is_root)
+            : !!open && open.author_id === this.me.id;
           if (
-            open &&
-            open.author_id === this.me.id &&
+            allowed &&
             !this.blockingOp &&
             this.pendingWrites === 0
           ) {

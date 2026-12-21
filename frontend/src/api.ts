@@ -322,10 +322,20 @@ export class ApiClient {
     );
   }
 
-  async forceFinish(gameId: number) {
+  async forceFinish(
+    gameId: number,
+    cam?: {
+      cam_x: number;
+      cam_y: number;
+      cam_zoom: number;
+      cam_w: number;
+      cam_h: number;
+    },
+  ) {
     return this.json<{ frame_index: number; revision: number }>(
       'POST',
       `/api/games/${gameId}/frames/force-finish`,
+      cam,
     );
   }
 }

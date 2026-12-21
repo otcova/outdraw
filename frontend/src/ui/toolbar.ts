@@ -719,6 +719,54 @@ export class Toolbar {
     this.closeColorPicker();
   }
 
+  private bindHoldButton(
+    btn: HTMLButtonElement,
+    action: () => void,
+  ): void {
+    let delayTimer: number | null = null;
+    let repeatTimer: number | null = null;
+    let pointerHandled = false;
+    const clearTimers = () => {
+      if (delayTimer !== null) {
+        window.clearTimeout(delayTimer);
+        delayTimer = null;
+      }
+      if (repeatTimer !== null) {
+        window.clearInterval(repeatTimer);
+        repeatTimer = null;
+      }
+    };
+    const stop = () => {
+      clearTimers();
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.setTimeout(() => {
+        pointerHandled = false;
+      }, 0);
+    };
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || btn.disabled) return;
+      pointerHandled = true;
+      action();
+      clearTimers();
+      delayTimer = window.setTimeout(() => {
+        delayTimer = null;
+        repeatTimer = window.setInterval(() => {
+          action();
+        }, 120);
+      }, 360);
+      window.addEventListener('pointerup', stop);
+      window.addEventListener('pointercancel', stop);
+    });
+    btn.addEventListener('click', (e) => {
+      if (pointerHandled) {
+        e.preventDefault();
+        return;
+      }
+      if (!btn.disabled) action();
+    });
+  }
+
   private bindEvents(): void {
     this.selectBtn.addEventListener('click', () => this.setMode('select'));
     this.penBtn.addEventListener('click', () => this.setMode('pen'));
@@ -726,8 +774,8 @@ export class Toolbar {
     this.eyedropperBtn.addEventListener('click', () => this.setMode('picker'));
     this.colorBtn.addEventListener('click', () => this.toggleColorPalette());
     this.sizeBtn.addEventListener('click', () => this.toggleSizePalette());
-    this.undoBtn.addEventListener('click', () => this.callbacks.onUndo());
-    this.redoBtn.addEventListener('click', () => this.callbacks.onRedo());
+    this.bindHoldButton(this.undoBtn, () => this.callbacks.onUndo());
+    this.bindHoldButton(this.redoBtn, () => this.callbacks.onRedo());
     this.takePictureBtn.addEventListener('click', () => this.callbacks.onTakePicture());
     this.backBtn.addEventListener('click', () => this.callbacks.onBackToDrawing());
   }

@@ -656,6 +656,7 @@ select {
   flex: 0 0 auto;
 }
 .top-title {
+  margin-left: 4px;
   padding-right: 9px;
   font-size: 13px;
   font-weight: 650;
@@ -669,13 +670,6 @@ select {
   padding: 0 13px;
   border-radius: 12px;
   box-shadow: 0 2px 8px rgba(30, 28, 20, 0.12);
-  flex: 0 0 auto;
-}
-.top-pill-sep {
-  width: 1px;
-  height: 22px;
-  background: var(--border);
-  margin: 0 2px 0 4px;
   flex: 0 0 auto;
 }
 .embedded-icon-btn {
@@ -731,6 +725,10 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.presence-prefix {
+  color: var(--muted);
+  font-weight: 550;
+}
 .presence-chevron {
   display: inline-flex;
   color: var(--muted);
@@ -780,9 +778,11 @@ select {
 .presence-detail-value {
   text-align: right;
 }
-.presence-force-btn {
+.presence-force-btn,
+.presence-edit-btn {
   width: 100%;
   margin-top: 4px;
+  justify-content: center;
 }
 .presence-note {
   line-height: 1.4;
@@ -1891,10 +1891,6 @@ select {
     padding: 0 5px 0 3px;
     gap: 4px;
   }
-  .top-pill-sep {
-    height: 18px;
-    margin: 0 1px 0 3px;
-  }
   .embedded-icon-btn {
     width: 30px;
     height: 30px;
@@ -1924,21 +1920,22 @@ select {
   .presence-name {
     max-width: 86px;
   }
-  .presence-verb {
-    display: none;
-  }
   .bottom-dock {
-    bottom: max(10px, env(safe-area-inset-bottom));
+    bottom: 0;
+    padding: 0;
   }
   .bottom-bar {
-    width: auto;
-    max-width: calc(100vw - 12px);
-    padding: 4px 5px;
-    border-radius: 12px;
+    width: 100%;
+    max-width: 100vw;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -3px 16px rgba(30, 28, 20, 0.12);
   }
   .bottom-bar.camera-mode {
     width: auto;
     padding: 0;
+    border-radius: 0;
+    box-shadow: none;
   }
   .toolbar {
     flex: 0 0 auto;
@@ -1949,13 +1946,13 @@ select {
     border-radius: 0;
   }
   .bottom-bar:not(.camera-mode) .toolbar {
-    margin-left: 4px;
-    padding-left: 4px;
+    margin-left: 6px;
+    padding-left: 6px;
   }
   .bottom-bar .tool-btn.icon-only,
   .bottom-bar .playback-btn.icon-only {
-    width: 30px;
-    height: 30px;
+    width: 32px;
+    height: 32px;
   }
   .toolbar-group {
     gap: 3px;
@@ -2031,10 +2028,13 @@ select {
 }
 
 @media (max-width: 400px) {
+  .bottom-bar {
+    padding: 5px 6px calc(5px + env(safe-area-inset-bottom));
+  }
   .bottom-bar .tool-btn.icon-only,
   .bottom-bar .playback-btn.icon-only {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
   }
   .toolbar-group {
     gap: 2px;
@@ -2063,5 +2063,17 @@ select {
   }
   .landing-form {
     flex-direction: column;
+  }
+}
+
+@media (max-width: 350px) {
+  .presence-verb {
+    display: none;
+  }
+  .presence-name {
+    max-width: 70px;
+  }
+  .top-title {
+    max-width: 56px;
   }
 }

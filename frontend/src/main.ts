@@ -4,7 +4,7 @@ import type { Me } from './types';
 import { FolderView } from './ui/folder';
 import { GameView } from './ui/game';
 import { el } from './ui/utils';
-import { iconMarkup } from './ui/icons';
+import { brandMarkup } from './ui/icons';
 
 const app = document.getElementById('app');
 if (!app) {
@@ -43,7 +43,7 @@ function renderLanding(message?: string): void {
   const page = el('div', 'landing-page');
   const card = el('div', 'landing-card');
   const landingIcon = el('div', 'landing-icon');
-  landingIcon.innerHTML = iconMarkup('brushes', 34);
+  landingIcon.innerHTML = brandMarkup(38);
   card.appendChild(landingIcon);
   card.appendChild(el('h1', 'landing-title', 'Outdraw'));
   card.appendChild(

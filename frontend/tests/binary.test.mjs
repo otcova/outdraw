@@ -10,6 +10,7 @@ import {
 } from '../src/binary.ts';
 import { simplifyRDP, speedToWidthScale } from '../src/canvas/simplify.ts';
 import { findTopHit, hitTestStroke, strokeIntersectsRect } from '../src/canvas/hitTest.ts';
+import { fitCameraToCrop } from '../src/canvas/camera.ts';
 
 function makeStroke(points, overrides = {}) {
   const stroke = {
@@ -181,4 +182,32 @@ test('rectangle selection uses stroke geometry instead of only bbox overlap', ()
   const dot = makeStroke([{ x: 50, y: 50, widthScale: 128 }], { baseWidth: 16 });
   assert.equal(strokeIntersectsRect(dot, [58, 40, 70, 60]), true);
   assert.equal(strokeIntersectsRect(dot, [62, 40, 70, 60]), false);
+});
+
+
+test('saved crop restores contain-fit across desktop and portrait viewports', () => {
+  const desktopCrop = { cam_x: 120, cam_y: -40, cam_zoom: 1, cam_w: 480, cam_h: 320 };
+  const portrait = fitCameraToCrop(desktopCrop, 390, 844);
+  assert.equal(portrait.x, 120);
+  assert.equal(portrait.y, -40);
+  assert.ok(480 * portrait.zoom <= 390);
+  assert.ok(320 * portrait.zoom <= 844);
+  assert.ok(Math.abs(480 * portrait.zoom - 390 * 0.96) < 0.01);
+
+  const mobileCrop = { cam_x: -8, cam_y: 14, cam_zoom: 2, cam_w: 160, cam_h: 106.6666667 };
+  const desktop = fitCameraToCrop(mobileCrop, 1280, 800);
+  assert.equal(desktop.x, -8);
+  assert.equal(desktop.y, 14);
+  assert.ok(160 * desktop.zoom <= 1280);
+  assert.ok(106.6666667 * desktop.zoom <= 800);
+  assert.ok(Math.abs(106.6666667 * desktop.zoom - 800 * 0.96) < 0.01);
+
+  // Legacy frames without stored crop dimensions use the old 3:2 reference.
+  const legacy = fitCameraToCrop(
+    { cam_x: 0, cam_y: 0, cam_zoom: 1, cam_w: 0, cam_h: 0 },
+    1000,
+    800,
+  );
+  assert.ok(1146 * legacy.zoom <= 1000);
+  assert.ok(764 * legacy.zoom <= 800);
 });

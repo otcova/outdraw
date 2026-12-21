@@ -12,7 +12,7 @@ export type IconName =
   | 'layout'
   | 'user'
   | 'link'
-  | 'brushes'
+  | 'drawing'
   | 'chevron-left'
   | 'chevron-right'
   | 'chevron-down'
@@ -46,8 +46,8 @@ const BODIES: Record<IconName, string> = {
     '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>',
   user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
-  brushes:
-    '<path d="M3 21 12.5 11.5"/><path d="M12.5 11.5 20 4l-4 8z"/><path d="M21 21 11.5 11.5"/><path d="M11.5 11.5 4 4l8 4z"/>',
+  drawing:
+    '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>',
   'chevron-left': '<path d="m15 18-6-6 6-6"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
@@ -109,4 +109,17 @@ export function makeLabeledButton(
   button.appendChild(icon);
   button.appendChild(text);
   return button;
+}
+
+/** Colored crossed-pens brand mark used beside the Outdraw wordmark. */
+export function brandMarkup(size = 32): string {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+    <g transform="translate(50 51.5) rotate(-45)" fill="#2563eb">
+      <path d="M-10.5-16-18-30-2.2-58-2.2-36.21a5.2 5.2 0 1 0 4.4 0L2.2-58 18-30 10.5-16Z"/>
+      <rect x="-10.5" y="16" width="21" height="29" rx="1.5"/>
+    </g>
+    <g transform="translate(50 51.5) rotate(45)" fill="#f97316">
+      <path d="M-10.5 45V-16L-18-30-2.2-58-2.2-36.21a5.2 5.2 0 1 0 4.4 0L2.2-58 18-30 10.5-16v61Z"/>
+    </g>
+  </svg>`;
 }

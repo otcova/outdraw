@@ -78,8 +78,8 @@ Production output is written to `frontend/dist/` with relative asset paths (`ass
 - **Realtime sync:** each tab keeps one WebSocket (`/api/ws?token=...`) for game, folder, and invitation updates. No polling. Writes remain optimistic with timeouts and a persistent warning banner on failure; no offline queueing.
 - **Turn locking:** one open frame at a time; `POST /frames/start` returns `409 Conflict` if another painter holds the lock. Two-finger pan/pinch gestures do not leave empty open frames.
 - **Smart erase:** erasing the most recent stroke of the current open frame pops it like undo; older strokes get an appended `erase` action referencing `target_seq`.
-- **Undo / Redo:** `Ctrl+Z` pops the last action on the server; redo history is kept client-side only. Undoing an empty frame auto-deletes the open frame and releases the lock.
-- **Frame finish (2-step):** the top-right "Finish drawing" button enters Camera Mode (pan/zoom only + exact 3:2 viewfinder), then the camera toolbar's "Finish drawing" (or Enter) saves the camera view and crop and closes the frame.
+- **Undo / Redo:** `Ctrl+Z` pops the last action on the server; redo history is kept client-side only. Holding the undo/redo buttons repeats the action. Undoing an empty frame auto-deletes the open frame and releases the lock.
+- **Frame finish (2-step):** the top-right "Finish drawing" button enters Camera Mode (pan/zoom only + exact 3:2 viewfinder), then the camera toolbar's "Finish drawing" (or Enter) saves the camera view and crop and closes the frame. Saved frames fit the current viewport on replay across desktop and mobile. Host/root can "Frame and finish" another player's open drawing and can edit another player's latest finished drawing.
 - **Playback & Mural:** animated frame stepping with camera interpolation, compact playback controls while drawing, and client-side rasterized mural cards (including the in-progress drawing, no server thumbnails).
 - **Invitations & players:** inviting an existing player creates a pending invitation they can accept or decline in the folder. Players can rename themselves and rotate their own secret link from Player Settings; root can manage players from the Root Admin panel. Removing a qualifying game-created player deletes the player and frees the username.
 - **Host / Root tools:** invite by username (with inline create + secret link), change roles, remove members, force-finish an open turn, transfer host, delete game, manage generic sharing, and Root Admin panel for all players/games + token rotation. Confirmation prompts use in-app styled dialogs instead of native browser alerts.
@@ -90,7 +90,7 @@ Production output is written to `frontend/dist/` with relative asset paths (`ass
 # Backend integration tests
 cd backend && cargo test
 
-# Frontend unit tests (binary codec, simplification, hit testing, selection)
+# Frontend unit tests (binary codec, simplification, hit testing, selection, camera crop fit)
 cd frontend && npm test
 
 # Type check + production build

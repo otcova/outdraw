@@ -311,6 +311,8 @@ Set CSS `touch-action: none; user-select: none;` on the `<canvas>` element so mo
 * **Ramer-Douglas-Peucker:** On `pointerup`, simplify points with `epsilon = 1.5 / camera.zoom` before binary encoding.
 
 ### 6.5 Camera Mode (2-Step Frame Finish)
+
+The viewfinder saves its centered world rectangle as `cam_x/cam_y/cam_zoom/cam_w/cam_h`; the saved center comes from the viewfinder center, not the canvas center. Finished frames restore with contain-fit across aspect ratios. Host/root force-finish enters the same camera mode for another player's open drawing.
 1. User clicks **"Finish Drawing"** -> UI enters `CAMERA_MODE`:
    * Drawing/erasing is disabled; panning/zooming remains enabled.
    * Show a subtle viewfinder frame overlay on screen with helper text: *"Frame your shot for the comic history"*.

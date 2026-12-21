@@ -5,7 +5,7 @@ import type {
   PlayerGameInvitation,
   PlayerListItem,
 } from '../types';
-import { iconMarkup, makeIconButton, makeLabeledButton, setIcon } from './icons';
+import { brandMarkup, makeIconButton, makeLabeledButton, setIcon } from './icons';
 import { PlayerSettingsModal } from './playerSettings';
 import { eventToBinding, loadShortcuts } from './shortcuts';
 import { confirmDialog } from './confirm';
@@ -70,7 +70,7 @@ export class FolderView {
     const header = el('header', 'folder-header');
     const brand = el('div', 'brand');
     const brandIcon = el('span', 'brand-icon');
-    brandIcon.innerHTML = iconMarkup('brushes', 26);
+    brandIcon.innerHTML = brandMarkup(28);
     brand.appendChild(brandIcon);
     brand.appendChild(el('span', 'brand-name', 'Outdraw'));
     header.appendChild(brand);
