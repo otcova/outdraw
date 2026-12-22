@@ -74,7 +74,7 @@ There is no sensitive/personal data—only casual drawings.
 ### Secret Player IDs (Capability-Based URLs)
 * Games **do not** have public URLs. Access is always granted through a **Player ID**.
 * **ID Format:** 128-bit random numbers encoded as 22-character Base64URL strings.
-* **URL Format:** `otcova.github.io/draw?<PLAYER_ID>` (using query parameters to avoid GitHub Pages 404 routing issues).
+* **URL Format:** `otcova.github.io/outdraw/?<PLAYER_ID>` (using query parameters to avoid GitHub Pages 404 routing issues).
 * **Swappable IDs:** Secret IDs can be rotated/swapped if leaked, invalidating the old link.
 * **Auto-Open UX:** If a Player ID only belongs to **1 game** and has **painter** permissions, opening the link jumps straight into that game canvas (with an escape-hatch button in the corner to access their folder/settings).
 

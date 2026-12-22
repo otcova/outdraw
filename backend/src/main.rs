@@ -94,7 +94,7 @@ async fn main() {
                     id
                 );
                 println!("Secret token: {token}");
-                println!("Player URL: https://otcova.github.io/draw?{token}");
+                println!("Player URL: https://otcova.github.io/outdraw/?{token}");
                 println!("Local URL:  http://localhost:3000/?{token}");
             }
             Err(e) => {

@@ -184,6 +184,6 @@ Build the canvas engine and binary codec as standalone TypeScript modules before
    * Visible only when `me.is_root === true`: manage all players/games and rotate leaked `secret_token`s.
 
 3. **Deployment**
-   * **Frontend:** Build with `rsbuild build` and deploy static assets to the `gh-pages` branch of `otcova.github.io/draw`.
+   * **Frontend:** Build with `rsbuild build` and deploy static assets to the `gh-pages` branch of `otcova.github.io/outdraw`.
    * **Backend:** Compile release binary (`cargo build --release`) and deploy to a lightweight host (Fly.io, Render, or VPS + Caddy for automatic HTTPS) with a persistent volume for the SQLite file and CORS restricted to `https://otcova.github.io`.
    * **Bootstrap:** Add a one-time CLI flag (e.g., `--init-root <username>`) to seed the initial Root player and print your secret Root URL.

@@ -1,5 +1,7 @@
 # Outdraw — Collaborative Turn-Based Drawing Game
 
+Repository: [github.com/otcova/outdraw](https://github.com/otcova/outdraw)
+
 Outdraw (formerly House Draw) is an asynchronous, turn-based collaborative vector drawing game for friends. Players share an infinite canvas, take turns adding to a drawing, and keep a frame-by-frame visual history with playback and a mural view.
 
 ## Repository Layout
@@ -69,7 +71,17 @@ The frontend uses `PUBLIC_API_URL` at build/dev time (defaults to `http://localh
 PUBLIC_API_URL=https://your-backend.example npm run build
 ```
 
-Production output is written to `frontend/dist/` with relative asset paths (`assetPrefix: './'`) so it works from `https://otcova.github.io/draw/`. Host `frontend/dist/` on the `gh-pages` branch of `otcova.github.io`, and keep the `GET ?<PLAYER_ID>` query-string routing.
+Production output is written to `frontend/dist/` with relative asset paths (`assetPrefix: './'`), so the same build works from a project page such as `https://otcova.github.io/outdraw/`.
+
+### GitHub Pages
+
+The workflow in `.github/workflows/deploy-pages.yml` builds and deploys `frontend/dist` through GitHub Pages. To enable it:
+
+1. In the repository, open **Settings > Pages** and select **GitHub Actions** as the source.
+2. Add a repository variable (or secret) named `PUBLIC_API_URL` under **Settings > Secrets and variables > Actions**, pointing at the public backend, for example `https://api.example.com`.
+3. Push to `main` or run the **Deploy frontend to GitHub Pages** workflow manually.
+
+The deployed player URL is `https://otcova.github.io/outdraw/?<SECRET_TOKEN>`; spectator links use the same form with the game's share token. The backend CORS allowlist already accepts `https://otcova.github.io`.
 
 ## Key Behaviour
 
@@ -103,4 +115,5 @@ cd frontend && npm run typecheck && npm run build
 - `docs/house_drawing_game_specification.md` — product and UX rules
 - `docs/implementation_plan.md` — original architecture and endpoint plan (see AGENTS.md for current realtime/share contracts)
 - `docs/agent_implementation_guide.md` — exact contracts, invariants, pitfalls
+- `docs/technical_report.md` — self-contained technical architecture and operations report
 - `AGENTS.md` — implementation/UI notes for future agents

@@ -12,7 +12,7 @@ Follow these rules without deviation:
 3. **Storage:** **SQLite** in `WAL` mode. **DO NOT** store individual stroke points as SQL rows. **DO NOT** store strokes as JSON. Store each action as a compact binary `BLOB`.
 4. **No Offline Queueing:** **DO NOT** use `localStorage` or `IndexedDB` to queue unsaved strokes offline. Send actions immediately; if a request fails or times out (5–20s), show a visible warning banner.
 5. **No Server Thumbnails:** **DO NOT** upload or store PNG/WebP thumbnails on the server.
-6. **No Public Game URLs:** Games are **never** accessed by a public game ID. All access goes through a 22-character Base64URL `secret_token` belonging to a player, passed via URL query string: `https://otcova.github.io/draw?<SECRET_TOKEN>` (or `http://localhost:3000/?<SECRET_TOKEN>` in dev).
+6. **No Public Game URLs:** Games are **never** accessed by a public game ID. All access goes through a 22-character Base64URL `secret_token` belonging to a player, passed via URL query string: `https://otcova.github.io/outdraw/?<SECRET_TOKEN>` (or `http://localhost:3000/?<SECRET_TOKEN>` in dev).
 7. **Always Enable Foreign Keys:** Every SQLite connection MUST execute `PRAGMA foreign_keys = ON;` on startup.
 
 ---
@@ -281,7 +281,7 @@ Return `401 Unauthorized` if missing/invalid, `403 Forbidden` if lacking role/ho
 ## 6. Frontend Engineering Details & Pitfalls
 
 ### 6.1 `rsbuild` Configuration (`frontend/rsbuild.config.ts`)
-Set `output.assetPrefix: './'` so the static build works on both `localhost` and `https://otcova.github.io/draw/`.
+Set `output.assetPrefix: './'` so the static build works on both `localhost` and `https://otcova.github.io/outdraw/`.
 Expose `PUBLIC_API_URL` via env var (defaulting to `http://localhost:8080` in dev).
 
 ### 6.2 Canvas & High-DPI (Retina) Setup

@@ -656,6 +656,8 @@ select {
   flex: 0 0 auto;
 }
 .top-title {
+  min-width: 0;
+  max-width: 50dvw;
   margin-left: 4px;
   padding-right: 9px;
   font-size: 13px;
@@ -1897,7 +1899,7 @@ select {
   }
   .top-title {
     padding-right: 7px;
-    max-width: 86px;
+    max-width: 120px;
     font-size: 12px;
   }
   .top-finish-btn.tool-btn.labeled {
@@ -2029,6 +2031,12 @@ select {
 }
 
 @media (max-width: 400px) {
+  .presence-prefix {
+    display: none;
+  }
+  .presence-name {
+    max-width: 64px;
+  }
   .bottom-dock.has-drawing-tools {
     bottom: 0;
     padding: 0;
@@ -2081,9 +2089,9 @@ select {
     display: none;
   }
   .presence-name {
-    max-width: 70px;
+    max-width: 64px;
   }
   .top-title {
-    max-width: 56px;
+    max-width: 90px;
   }
 }
