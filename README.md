@@ -31,7 +31,8 @@ frontend/                 Vanilla TypeScript + HTML5 Canvas (bundled by rsbuild)
                           game.ts, utils.ts, icons.ts
   tests/binary.test.mjs   Codec / simplification / hit-test / selection / camera-fit tests
 docs/                     Specification, implementation plan, technical report
-ops/                      systemd, Caddy, environment template, setup/deploy scripts
+ops/                      systemd/Caddy/env template, backend setup/deploy,
+                          local frontend gh-pages deploy script
 AGENTS.md                 Commands, invariants, frontend/UI notes for agents
 ```
 
@@ -79,17 +80,23 @@ Production output is written to `frontend/dist/` with relative asset paths (`ass
 
 ### GitHub Pages
 
-The workflow in `.github/workflows/deploy-pages.yml` builds and deploys `frontend/dist` through GitHub Pages. To enable it:
+Build and publish the static frontend locally with:
 
-1. In the repository, open **Settings > Pages** and select **GitHub Actions** as the source.
-2. Add a repository variable (or secret) named `PUBLIC_API_URL` under **Settings > Secrets and variables > Actions**, pointing at the public backend, for example `https://api.example.com`.
-3. Push to `main` or run the **Deploy frontend to GitHub Pages** workflow manually.
+```bash
+./ops/deploy-frontend.sh
+# Optional override of the production backend URL:
+PUBLIC_API_URL=https://api.example.com ./ops/deploy-frontend.sh
+```
+
+The script runs the frontend type check and tests, builds with `PUBLIC_API_URL` (default `https://otcova.duckdns.org`), and force-pushes a clean single-commit snapshot of `frontend/dist` (including `.nojekyll`) to the `gh-pages` branch of `origin`. It does not modify your working tree.
+
+One-time GitHub setup: open **Settings > Pages > Build and deployment > Source**, choose **Deploy from a branch**, and select branch `gh-pages`, folder `/ (root)`.
 
 The deployed player URL is `https://otcova.github.io/outdraw/?<SECRET_TOKEN>`; spectator links use the same form with the game's share token. The backend CORS allowlist already accepts `https://otcova.github.io`.
 
 ## Self-Hosting & Backups
 
-The `ops/` directory contains a minimal Linux deployment: a systemd unit, Caddy reverse-proxy config, environment template, one-time bootstrap script, and an everyday cross-compile/deploy script.
+The `ops/` directory contains a minimal Linux backend deployment (systemd unit, Caddy reverse-proxy config, environment template, one-time bootstrap script, and an everyday cross-compile/deploy script) plus the local frontend GitHub Pages publisher.
 
 ### Prerequisites
 
@@ -162,5 +169,6 @@ cd frontend && npm run typecheck && npm run build
 - `docs/implementation_plan.md` — original architecture and endpoint plan (see AGENTS.md for current realtime/share contracts)
 - `docs/agent_implementation_guide.md` — exact contracts, invariants, pitfalls
 - `docs/technical_report.md` — self-contained technical architecture and operations report
-- `docs/deployment_backup_implementation_guide.md` — deployment/backup implementation guide
+- `docs/deployment_backup_implementation_guide.md` — server deployment and backup guide
+- `docs/frontend_github_pages_deployment_guide.md` — local frontend build and gh-pages guide
 - `AGENTS.md` — implementation/UI notes for future agents

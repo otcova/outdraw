@@ -138,9 +138,9 @@ outdraw/
 │   ├── Caddyfile            reverse-proxy template
 │   ├── outdraw.env.example  runtime environment template
 │   ├── setup.sh             one-time remote bootstrap
-│   └── deploy.sh            cross-compile, upload, atomic swap, health check
+│   ├── deploy.sh            cross-compile, upload, atomic swap, health check
+│   └── deploy-frontend.sh   local build + gh-pages single-commit publish
 ├── docs/
-├── .github/workflows/deploy-pages.yml
 ├── AGENTS.md
 └── README.md
 ```
@@ -918,21 +918,20 @@ Open `http://localhost:3000/?<token>`. The default API base is `http://localhost
 
 Repository: `https://github.com/otcova/outdraw`
 
-The workflow `.github/workflows/deploy-pages.yml`:
+The frontend is built locally and published to the `gh-pages` branch with `ops/deploy-frontend.sh`; there is no GitHub Actions workflow or repository secret/variable configuration.
 
-1. Checks out `main`.
-2. Reads `PUBLIC_API_URL` from the repository variable `PUBLIC_API_URL` or, if absent, the repository secret of the same name.
-3. Fails with a clear error if the URL is not configured.
-4. Uses Node 22 with npm cache.
-5. Runs `npm ci` and `npm run build` in `frontend/`.
-6. Adds `frontend/dist/.nojekyll`.
-7. Uploads `frontend/dist` as a Pages artifact and deploys it through `actions/deploy-pages`.
+Two-step deployment:
 
-Required GitHub setup:
+1. Run `./ops/deploy-frontend.sh` from a checkout with an `origin` remote. Set `PUBLIC_API_URL=https://api.example.com` to override the default backend URL (`https://otcova.duckdns.org`).
+2. One-time GitHub setup: **Settings > Pages > Build and deployment > Source: Deploy from a branch > `gh-pages` > `/ (root)`**.
 
-- **Settings > Pages > Build and deployment > Source:** GitHub Actions.
-- **Settings > Secrets and variables > Actions:** add `PUBLIC_API_URL`, for example `https://api.example.com`.
-- The workflow runs on pushes to `main` or manually through **Actions > Deploy frontend to GitHub Pages > Run workflow**.
+The script:
+
+1. Resolves the repository root, `origin` remote URL, and short source SHA.
+2. Runs `npm run typecheck`, `npm test`, and `PUBLIC_API_URL=... npm run build` in `frontend/`.
+3. Fails if `frontend/dist/index.html` was not produced.
+4. Copies `frontend/dist/.` into a temporary directory, adds `.nojekyll`, initializes a fresh Git repository on `gh-pages`, and creates one commit named `Deploy frontend (<short-sha>)`. It uses the user's Git identity when configured and falls back to a local deploy identity otherwise.
+5. Force-pushes the clean single-commit snapshot to `gh-pages:gh-pages` on the `origin` remote without touching the working tree.
 
 Deployed URL shape:
 
@@ -1047,7 +1046,7 @@ The tests parse action streams directly and assert sequence/truncation behavior.
 cd backend && cargo test
 cd backend && cargo clippy --all-targets -- -D warnings
 cd frontend && npm run typecheck && npm test && npm run build
-bash -n ops/setup.sh && bash -n ops/deploy.sh
+bash -n ops/setup.sh && bash -n ops/deploy.sh && bash -n ops/deploy-frontend.sh
 ```
 
 `npm run build` emits `frontend/dist` with relative asset paths and the favicon.

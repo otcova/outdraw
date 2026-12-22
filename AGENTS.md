@@ -101,7 +101,7 @@ The repo was visually verified using Firefox headless + geckodriver WebDriver:
 
 ## Deployment & Backups
 
-- GitHub Pages deployment is handled by `.github/workflows/deploy-pages.yml`; set the `PUBLIC_API_URL` repository variable/secret, enable Pages with GitHub Actions as the source, and the project path is `/outdraw/`. The build keeps relative assets so it also works locally and on a custom domain.
+- GitHub Pages deployment is handled by `ops/deploy-frontend.sh`, which builds locally, runs frontend typecheck/tests, defaults `PUBLIC_API_URL` to `https://otcova.duckdns.org`, and force-pushes a clean single-commit snapshot of `frontend/dist` plus `.nojekyll` to the `gh-pages` branch of `origin`. GitHub Pages uses **Deploy from a branch -> `gh-pages` -> `/ (root)`**; there is no Actions workflow or repository variable/secret. The project path is `/outdraw/`, and relative assets also work locally or on a custom domain.
 - Self-hosting files live in `ops/`: `setup.sh` bootstraps a Debian/Ubuntu host (Caddy, systemd, service user, sudoers, optional DuckDNS cron); `deploy.sh` auto-detects the remote arch, cross-compiles a musl binary with `cargo-zigbuild`, uploads, swaps atomically, restarts, and health-checks with rollback guidance.
 - The backend supports `--bind`/`BIND_ADDR` (default `0.0.0.0`; production loopback) and `--backup-dir`/`BACKUP_DIR` (disabled by default). Backups use a dedicated SQLite connection and `VACUUM INTO`; keep daily snapshots for 14 days, one earliest-per-month snapshot for ages 15-90 days, delete older than 90 days, always keep the newest overall, and only prune strict `outdraw-YYYY-MM-DD.db` files.
 
@@ -111,3 +111,5 @@ The repo was visually verified using Firefox headless + geckodriver WebDriver:
 - `docs/implementation_plan.md` — architecture and endpoint plan (historical; realtime now uses WebSockets).
 - `docs/agent_implementation_guide.md` — exact contracts, schemas, pitfalls (historical; see this file for current invariants).
 - `docs/technical_report.md` — self-contained technical architecture, protocol, operations, and testing report.
+- `docs/deployment_backup_implementation_guide.md` — server deployment and backup implementation guide.
+- `docs/frontend_github_pages_deployment_guide.md` — local frontend build and gh-pages deployment guide.
