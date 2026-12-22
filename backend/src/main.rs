@@ -1,16 +1,22 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 
+use outdraw_backend::backup;
 use outdraw_backend::db;
 use outdraw_backend::{build_app, init_root, AppState};
 
 fn print_usage() {
-    eprintln!("Usage: outdraw-backend [--port <port>] [--db <path>] [--init-root <username>]");
+    eprintln!(
+        "Usage: outdraw-backend [--port <port>] [--bind <ip>] [--db <path>] [--backup-dir <path>] [--init-root <username>]"
+    );
 }
 
 #[tokio::main]
 async fn main() {
     let mut port: u16 = 8080;
+    let mut bind_addr = "0.0.0.0".to_string();
     let mut db_path = "draw.db".to_string();
+    let mut backup_dir: Option<String> = None;
     let mut init_root_username: Option<String> = None;
 
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,6 +38,15 @@ async fn main() {
                     }
                 };
             }
+            "--bind" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("Missing value for --bind");
+                    print_usage();
+                    std::process::exit(2);
+                };
+                bind_addr = v.clone();
+            }
             "--db" => {
                 i += 1;
                 let Some(v) = args.get(i) else {
@@ -40,6 +55,15 @@ async fn main() {
                     std::process::exit(2);
                 };
                 db_path = v.clone();
+            }
+            "--backup-dir" => {
+                i += 1;
+                let Some(v) = args.get(i) else {
+                    eprintln!("Missing value for --backup-dir");
+                    print_usage();
+                    std::process::exit(2);
+                };
+                backup_dir = Some(v.clone());
             }
             "--init-root" => {
                 i += 1;
@@ -70,11 +94,29 @@ async fn main() {
             }
         }
     }
+    if let Ok(v) = std::env::var("BIND_ADDR") {
+        if !args.iter().any(|a| a == "--bind") {
+            bind_addr = v;
+        }
+    }
     if let Ok(v) = std::env::var("DB_PATH") {
         if !args.iter().any(|a| a == "--db") {
             db_path = v;
         }
     }
+    if let Ok(v) = std::env::var("BACKUP_DIR") {
+        if !args.iter().any(|a| a == "--backup-dir") {
+            backup_dir = Some(v);
+        }
+    }
+
+    let bind_ip: IpAddr = match bind_addr.parse() {
+        Ok(ip) => ip,
+        Err(_) => {
+            eprintln!("Invalid bind address: {bind_addr}");
+            std::process::exit(2);
+        }
+    };
 
     let conn = match db::open(&db_path) {
         Ok(c) => c,
@@ -105,10 +147,25 @@ async fn main() {
         return;
     }
 
+    if let Some(dir) = backup_dir {
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => {
+                println!("SQLite backups enabled in {dir} (every 6 hours)");
+                tokio::spawn(backup::run_backup_loop(
+                    PathBuf::from(db_path.clone()),
+                    PathBuf::from(dir),
+                ));
+            }
+            Err(e) => {
+                eprintln!("Failed to create backup directory {dir}: {e}; backups disabled");
+            }
+        }
+    }
+
     let state = AppState::new(conn);
     let app = build_app(state);
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = SocketAddr::new(bind_ip, port);
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {

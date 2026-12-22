@@ -99,9 +99,11 @@ The repo was visually verified using Firefox headless + geckodriver WebDriver:
 2. Create W3C WebDriver session (`browserName: firefox`, `-headless`), navigate to `/?<token>` (or `/?<share_token>`), set window rect for desktop/mobile, capture `/screenshot` PNGs, and inspect folder, canvas, camera mode, mural, settings, share view, and mobile layouts.
 3. Geckodriver allows one active session at a time; delete the session before creating another. Headless Firefox may enforce a ~500px minimum window width; check narrow layouts via computed geometry/screenshots where possible.
 
-## Deployment
+## Deployment & Backups
 
 - GitHub Pages deployment is handled by `.github/workflows/deploy-pages.yml`; set the `PUBLIC_API_URL` repository variable/secret, enable Pages with GitHub Actions as the source, and the project path is `/outdraw/`. The build keeps relative assets so it also works locally and on a custom domain.
+- Self-hosting files live in `ops/`: `setup.sh` bootstraps a Debian/Ubuntu host (Caddy, systemd, service user, sudoers, optional DuckDNS cron); `deploy.sh` auto-detects the remote arch, cross-compiles a musl binary with `cargo-zigbuild`, uploads, swaps atomically, restarts, and health-checks with rollback guidance.
+- The backend supports `--bind`/`BIND_ADDR` (default `0.0.0.0`; production loopback) and `--backup-dir`/`BACKUP_DIR` (disabled by default). Backups use a dedicated SQLite connection and `VACUUM INTO`; keep daily snapshots for 14 days, one earliest-per-month snapshot for ages 15-90 days, delete older than 90 days, always keep the newest overall, and only prune strict `outdraw-YYYY-MM-DD.db` files.
 
 ## Docs
 

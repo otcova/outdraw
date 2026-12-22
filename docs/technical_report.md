@@ -101,6 +101,7 @@ outdraw/
 │   ├── src/
 │   │   ├── main.rs          CLI parsing, database open, server startup
 │   │   ├── lib.rs           AppState, CORS/compression, root bootstrap
+│   │   ├── backup.rs        VACUUM INTO snapshots and tiered retention
 │   │   ├── auth.rs          token generation and Bearer authentication
 │   │   ├── binary.rs        payload validation and action stream framing
 │   │   ├── db.rs            schema and idempotent migrations
@@ -132,6 +133,12 @@ outdraw/
 │   │   │   └── hitTest.ts   exact segment/rectangle geometry
 │   │   └── ui/              folder/game/settings/mural controllers
 │   └── tests/binary.test.mjs
+├── ops/
+│   ├── outdraw.service      systemd unit
+│   ├── Caddyfile            reverse-proxy template
+│   ├── outdraw.env.example  runtime environment template
+│   ├── setup.sh             one-time remote bootstrap
+│   └── deploy.sh            cross-compile, upload, atomic swap, health check
 ├── docs/
 ├── .github/workflows/deploy-pages.yml
 ├── AGENTS.md
@@ -151,12 +158,14 @@ cargo run -- --db draw.db --port 8080
 CLI flags:
 
 - `--port <port>`: listen port, default `8080`.
+- `--bind <ip>`: listen address, default `0.0.0.0`; production uses loopback behind Caddy.
 - `--db <path>`: SQLite path, default `draw.db`.
+- `--backup-dir <path>`: enable in-process SQLite backups; disabled by default.
 - `--init-root <username>`: create or promote a root player, print its token and URLs, then exit.
 - `--help` / `-h`: usage.
-- `PORT` and `DB_PATH` environment variables are used only when the corresponding flag is absent.
+- `PORT`, `BIND_ADDR`, `DB_PATH`, and `BACKUP_DIR` environment variables are used only when the corresponding flag is absent.
 
-The server binds `0.0.0.0:<port>` and prints the listening address.
+The server binds `<bind>:<port>` and prints the listening address.
 
 ### 3.2 Frontend build and run
 
@@ -936,35 +945,66 @@ Relative assets (`./static/...`, `favicon.svg`) make the build independent of th
 
 ### 11.3 Backend hosting
 
-The backend needs:
+The canonical self-hosting layout is documented by `ops/`:
 
-- A long-running process with outbound/inbound HTTPS.
-- A persistent writable volume for the SQLite file and its `-wal`/`-shm` companions.
-- A TLS-terminating reverse proxy (Caddy, nginx, a platform load balancer, or similar).
-- An initial root bootstrap:
+```text
+/opt/outdraw/
+├── outdraw-backend
+├── outdraw-backend.prev
+├── outdraw.env
+├── data/outdraw.db
+└── backups/outdraw-YYYY-MM-DD.db
 
-```bash
-outdraw-backend --db /data/outdraw.db --init-root admin
+/etc/systemd/system/outdraw.service
+/etc/caddy/Caddyfile
+/etc/sudoers.d/outdraw
 ```
 
-Then run without `--init-root`:
+`ops/setup.sh <ssh-host> [duckdns-token]` performs the one-time bootstrap: installs Caddy/curl (and cron on Debian/Ubuntu), creates the system `outdraw` user and directories, installs the unit/Caddy/environment files, configures a narrow passwordless sudoers rule for restart/status checks, enables Caddy, and optionally installs a five-minute DuckDNS update cron entry. It preserves an existing `outdraw.env`.
+
+`ops/deploy.sh [ssh-host]` detects the remote OS/architecture and userspace bitness, maps it to a musl Rust target, runs `cargo zigbuild` locally, uploads `outdraw-backend.new`, preserves the old binary as `.prev`, atomically renames the new binary, restarts the service, and checks `/health` with up to ten one-second retries. A failed check prints service logs and a rollback command.
+
+Production environment values:
+
+```env
+BIND_ADDR=127.0.0.1
+PORT=8080
+DB_PATH=/opt/outdraw/data/outdraw.db
+BACKUP_DIR=/opt/outdraw/backups
+```
+
+Caddy terminates TLS for `otcova.duckdns.org` and proxies to `127.0.0.1:8080`. CORS remains configured only in the Rust backend; adding CORS headers in Caddy would duplicate them.
+
+Initial root bootstrap after the first deploy:
 
 ```bash
-outdraw-backend --db /data/outdraw.db --port 8080
+ssh <ssh-host> "sudo -u outdraw /opt/outdraw/outdraw-backend --db /opt/outdraw/data/outdraw.db --init-root admin"
 ```
 
 The frontend build must point `PUBLIC_API_URL` at the public backend origin. If a custom frontend domain is used, the CORS allowlist in `backend/src/lib.rs` must be extended.
 
 ### 11.4 Backup and recovery
 
-- Back up the SQLite database file and, when the server is stopped or SQLite is safely checkpointed, the WAL state.
-- The safest cold backup is to stop the backend, copy the `.db`, `.db-wal`, and `.db-shm` files together, then restart.
-- `PRAGMA journal_mode = WAL` is persistent in the database file.
-- Because the schema is migrated in place on startup, restoring an older database is supported by the idempotent migration checks.
+The backend can take its own snapshots without an external `sqlite3` binary or systemd timer. When `BACKUP_DIR` is set, it spawns a background task that checks immediately at startup and every six hours:
+
+- Open a dedicated `rusqlite::Connection` with a 5-second busy timeout; do not hold the main application database mutex.
+- Run `VACUUM INTO` into `outdraw-YYYY-MM-DD.db.tmp`, then atomically rename to `outdraw-YYYY-MM-DD.db` in UTC.
+- Skip the snapshot if today's file already exists, but still run retention pruning.
+- On error, log and retry at the next interval without stopping the HTTP server.
+
+Retention policy:
+
+- Keep every backup aged 0-14 days.
+- For ages 15-90 days, group by calendar month and keep the earliest date in each month.
+- Delete backups older than 90 days.
+- Always keep the single most recent backup overall.
+- Only strict `outdraw-YYYY-MM-DD.db` filenames are considered; manual backups and unrelated files are ignored.
+
+The snapshot is a clean, standalone SQLite database suitable for restoring while the source uses WAL. A cold backup remains the safest option if the host itself is being retired: stop the backend and copy the database plus `-wal`/`-shm` sidecars together. Because schema migrations are idempotent and run at startup, restoring an older snapshot is supported.
 
 ### 11.5 Observability
 
-The backend currently logs only startup/bind errors and CLI output. There is no structured request logging, metrics endpoint, tracing, or error reporting. Production deployments should add reverse-proxy access logs and process supervision at minimum.
+The backend logs startup/bind errors, backup successes/failures, and CLI output to stderr/stdout. There is no structured request logging, metrics endpoint, tracing, or error reporting. Production deployments should add reverse-proxy access logs and process supervision at minimum.
 
 ---
 
@@ -972,7 +1012,7 @@ The backend currently logs only startup/bind errors and CLI output. There is no 
 
 ### 12.1 Backend integration tests
 
-`backend/tests/api.rs` uses an in-process Axum router with a temporary SQLite database. The 10 tests cover:
+`backend/tests/api.rs` uses an in-process Axum router with a temporary SQLite database. The 10 integration tests cover:
 
 1. Root creation, 22-character token, and idempotent promotion.
 2. Authentication and token rotation.
@@ -985,7 +1025,7 @@ The backend currently logs only startup/bind errors and CLI output. There is no 
 9. Read-only share links, token rotation, and saved crop fields.
 10. Host editing another player's latest frame and host force-finish framing.
 
-The tests parse action streams directly and assert sequence/truncation behavior.
+The tests parse action streams directly and assert sequence/truncation behavior. `backend/src/backup.rs` adds 3 unit tests for the daily/monthly retention policy, the newest-backup safety floor, and a real WAL database snapshot created with `VACUUM INTO` and reopened to verify its rows.
 
 ### 12.2 Frontend unit tests
 
@@ -1005,7 +1045,9 @@ The tests parse action streams directly and assert sequence/truncation behavior.
 
 ```bash
 cd backend && cargo test
+cd backend && cargo clippy --all-targets -- -D warnings
 cd frontend && npm run typecheck && npm test && npm run build
+bash -n ops/setup.sh && bash -n ops/deploy.sh
 ```
 
 `npm run build` emits `frontend/dist` with relative asset paths and the favicon.
@@ -1099,8 +1141,14 @@ CORS restricts browser origins to the GitHub Pages origin and local/LAN developm
 | Token encoding | Base64URL, no padding |
 | Token length | 22 characters |
 | Default backend port | `8080` |
+| Default bind address | `0.0.0.0` |
 | Default database | `draw.db` |
 | SQLite busy timeout | `5000` ms |
+| Backup check interval | `6` hours |
+| Daily backup retention | ages 0-14 days |
+| Monthly backup window | ages 15-90 days, earliest per month |
+| Backup expiration | older than 90 days |
+| Backup filename | `outdraw-YYYY-MM-DD.db` (UTC) |
 | Broadcast channel capacity | `256` messages |
 | Frontend API timeout | `10` seconds |
 | Realtime reconnect base delay | `1000` ms |

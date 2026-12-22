@@ -1,9 +1,9 @@
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
+use http_body_util::BodyExt;
 use outdraw_backend::db;
 use outdraw_backend::{build_app, init_root, AppState};
-use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -408,7 +408,9 @@ async fn undo_to_empty_frame_auto_deletes_and_releases_lock() {
     assert_eq!(body["frame_index"], 0);
 }
 
-fn parse_actions_stream(bytes: &[u8]) -> (u32, u32, Vec<(u32, u8, Vec<u8>)>) {
+type ParsedActionsStream = (u32, u32, Vec<(u32, u8, Vec<u8>)>);
+
+fn parse_actions_stream(bytes: &[u8]) -> ParsedActionsStream {
     assert!(bytes.len() >= 8);
     let revision = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
     let truncate_to = u32::from_le_bytes(bytes[4..8].try_into().unwrap());

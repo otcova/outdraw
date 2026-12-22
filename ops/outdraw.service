@@ -1,0 +1,22 @@
+[Unit]
+Description=Outdraw Backend Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=outdraw
+Group=outdraw
+WorkingDirectory=/opt/outdraw
+EnvironmentFile=/opt/outdraw/outdraw.env
+ExecStart=/opt/outdraw/outdraw-backend
+Restart=on-failure
+RestartSec=5
+UMask=0007
+
+# Basic hardening
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

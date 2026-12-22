@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+#
+# One-time Outdraw server bootstrap.
+# Run this from the repository root (or any directory) on the local machine:
+#
+#   ./ops/setup.sh <ssh-host> [duckdns-token]
+#
+# The target host must be reachable with SSH and the SSH user must have sudo.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SERVICE_SRC="${SCRIPT_DIR}/outdraw.service"
+CADDY_SRC="${SCRIPT_DIR}/Caddyfile"
+ENV_SRC="${SCRIPT_DIR}/outdraw.env.example"
+
+usage() {
+    cat <<'EOF'
+Usage: ./ops/setup.sh <ssh-host> [duckdns-token]
+
+  ssh-host       SSH host or alias, e.g. outdraw-srv or root@example.com
+  duckdns-token  Optional DuckDNS token. When provided, installs a
+                 dedicated /etc/cron.d entry for otcova.duckdns.org.
+EOF
+}
+
+die() {
+    echo "error: $*" >&2
+    exit 1
+}
+
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+    usage
+    exit 2
+fi
+
+HOST="$1"
+DUCKDNS_TOKEN="${2:-}"
+
+for file in "$SERVICE_SRC" "$CADDY_SRC" "$ENV_SRC"; do
+    [[ -f "$file" ]] || die "missing required file: $file"
+done
+
+if [[ -n "$DUCKDNS_TOKEN" && ! "$DUCKDNS_TOKEN" =~ ^[A-Za-z0-9-]+$ ]]; then
+    die "DuckDNS token contains unsupported characters"
+fi
+
+for command in ssh scp; do
+    command -v "$command" >/dev/null 2>&1 || die "missing local command: $command"
+done
+
+echo "Bootstrapping Outdraw on ${HOST}..."
+REMOTE_USER="$(ssh "$HOST" 'id -un')"
+[[ -n "$REMOTE_USER" ]] || die "could not determine the remote SSH user"
+
+# Install the base packages and Caddy on Debian/Ubuntu. For other systems,
+# require that the administrator has already installed Caddy and curl.
+ssh "$HOST" 'bash -s' <<'REMOTE'
+set -euo pipefail
+
+if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+        curl ca-certificates gpg cron debian-keyring debian-archive-keyring \
+        apt-transport-https
+    if ! command -v caddy >/dev/null 2>&1; then
+        curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' \
+            | sudo gpg --batch --yes --dearmor \
+                -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+        curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' \
+            | sudo tee /etc/apt/sources.list.d/caddy-stable.list >/dev/null
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y caddy
+    fi
+else
+    echo "note: automatic package installation is only implemented for apt-based systems" >&2
+    for command in caddy curl sudo systemctl; do
+        command -v "$command" >/dev/null 2>&1 \
+            || { echo "error: missing required remote command: $command" >&2; exit 1; }
+    done
+fi
+REMOTE
+
+REMOTE_TMP="$(ssh "$HOST" 'mktemp -d /tmp/outdraw-setup.XXXXXX')"
+[[ -n "$REMOTE_TMP" ]] || die "could not create a remote temporary directory"
+
+cleanup_remote_tmp() {
+    if [[ -n "${REMOTE_TMP:-}" ]]; then
+        ssh "$HOST" "rm -rf -- '${REMOTE_TMP}'" >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup_remote_tmp EXIT
+
+scp -q "$SERVICE_SRC" "$CADDY_SRC" "$ENV_SRC" "${HOST}:${REMOTE_TMP}/"
+
+# Create the service account, runtime directories, install canonical files,
+# configure the narrowly scoped sudoers entry, and enable the services.
+ssh "$HOST" bash -s -- "$REMOTE_USER" "$REMOTE_TMP" <<'REMOTE'
+set -euo pipefail
+REMOTE_USER="$1"
+REMOTE_TMP="$2"
+
+if ! getent group outdraw >/dev/null 2>&1; then
+    sudo groupadd --system outdraw
+fi
+if ! id outdraw >/dev/null 2>&1; then
+    sudo useradd --system --gid outdraw --no-create-home \
+        --shell /usr/sbin/nologin outdraw
+fi
+
+sudo install -d -m 0755 /opt/outdraw
+sudo install -d -m 0770 /opt/outdraw/data /opt/outdraw/backups
+sudo chown -R "${REMOTE_USER}:outdraw" /opt/outdraw
+sudo chmod 0755 /opt/outdraw
+sudo chmod 0770 /opt/outdraw/data /opt/outdraw/backups
+
+sudo install -m 0644 "${REMOTE_TMP}/outdraw.service" /etc/systemd/system/outdraw.service
+sudo install -m 0644 "${REMOTE_TMP}/Caddyfile" /etc/caddy/Caddyfile
+if [[ ! -e /opt/outdraw/outdraw.env ]]; then
+    sudo install -m 0600 "${REMOTE_TMP}/outdraw.env.example" /opt/outdraw/outdraw.env
+fi
+sudo chown root:root /opt/outdraw/outdraw.env
+sudo chmod 0600 /opt/outdraw/outdraw.env
+
+SYSTEMCTL="$(command -v systemctl)"
+SUDOERS_TMP="$(mktemp)"
+trap 'rm -f "${SUDOERS_TMP}"' EXIT
+printf '%s ALL=(root) NOPASSWD: %s restart outdraw, %s status outdraw, %s is-active outdraw, %s is-active --quiet outdraw\n' \
+    "$REMOTE_USER" "$SYSTEMCTL" "$SYSTEMCTL" "$SYSTEMCTL" "$SYSTEMCTL" \
+    > "$SUDOERS_TMP"
+sudo install -m 0440 "$SUDOERS_TMP" /etc/sudoers.d/outdraw
+sudo visudo -cf /etc/sudoers.d/outdraw
+
+sudo systemctl daemon-reload
+sudo systemctl enable outdraw
+sudo systemctl enable --now caddy
+sudo systemctl reload caddy
+REMOTE
+
+if [[ -n "$DUCKDNS_TOKEN" ]]; then
+    echo "Installing DuckDNS update cron entry..."
+    CRON_LINE="*/5 * * * * root curl -fsS 'https://www.duckdns.org/update?domains=otcova&token=${DUCKDNS_TOKEN}&ip=' >/dev/null 2>&1"
+    printf '%s\n' "$CRON_LINE" | ssh "$HOST" \
+        'sudo install -d -m 0755 /etc/cron.d && sudo tee /etc/cron.d/outdraw-duckdns >/dev/null && sudo chmod 0644 /etc/cron.d/outdraw-duckdns'
+    ssh "$HOST" 'sudo systemctl enable --now cron >/dev/null 2>&1 || true'
+else
+    cat <<'EOF'
+DuckDNS was not configured. Add this line with `crontab -e` if needed:
+*/5 * * * * curl -fsS 'https://www.duckdns.org/update?domains=otcova&token=YOUR_DUCKDNS_TOKEN&ip=' >/dev/null
+EOF
+fi
+
+cat <<EOF
+Server bootstrap complete.
+
+Next steps:
+  1. Build and deploy the backend:
+       ./ops/deploy.sh ${HOST}
+  2. Initialize the root player on the server:
+       ssh ${HOST} "sudo -u outdraw /opt/outdraw/outdraw-backend --db /opt/outdraw/data/outdraw.db --init-root admin"
+  3. Review /opt/outdraw/outdraw.env and confirm /etc/caddy/Caddyfile.
+EOF

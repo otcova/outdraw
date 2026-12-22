@@ -9,8 +9,9 @@ Outdraw (formerly House Draw) is an asynchronous, turn-based collaborative vecto
 ```text
 backend/                  Rust + axum + SQLite backend
   src/
-    main.rs               CLI (--init-root, --port, --db) + server
+    main.rs               CLI (--init-root, --port, --bind, --db, --backup-dir) + server
     db.rs                 SQLite schema, WAL + foreign key setup
+    backup.rs             Daily VACUUM INTO snapshots + tiered retention
     auth.rs               Bearer token auth (22-char Base64URL tokens)
     binary.rs             Binary stroke validation + action stream framing
     models.rs             JSON request/response structs
@@ -29,7 +30,8 @@ frontend/                 Vanilla TypeScript + HTML5 Canvas (bundled by rsbuild)
                           playback.ts, mural.ts, settings.ts, shortcuts.ts,
                           game.ts, utils.ts, icons.ts
   tests/binary.test.mjs   Codec / simplification / hit-test / selection / camera-fit tests
-docs/                     Specification, implementation plan, agent guide
+docs/                     Specification, implementation plan, technical report
+ops/                      systemd, Caddy, environment template, setup/deploy scripts
 AGENTS.md                 Commands, invariants, frontend/UI notes for agents
 ```
 
@@ -50,7 +52,9 @@ cargo run -- --port 8080 --db draw.db
 Options / environment variables:
 
 - `--port <port>` or `PORT` (default `8080`)
+- `--bind <ip>` or `BIND_ADDR` (default `0.0.0.0`; production uses `127.0.0.1`)
 - `--db <path>` or `DB_PATH` (default `draw.db`)
+- `--backup-dir <path>` or `BACKUP_DIR` (default disabled; enables in-process SQLite snapshots)
 - `--init-root <username>` creates (or promotes) a Root player, prints the 22-character secret token and URLs, then exits.
 
 CORS allows `https://otcova.github.io` and `http://localhost:*` / `http://127.0.0.1:*` for development.
@@ -82,6 +86,48 @@ The workflow in `.github/workflows/deploy-pages.yml` builds and deploys `fronten
 3. Push to `main` or run the **Deploy frontend to GitHub Pages** workflow manually.
 
 The deployed player URL is `https://otcova.github.io/outdraw/?<SECRET_TOKEN>`; spectator links use the same form with the game's share token. The backend CORS allowlist already accepts `https://otcova.github.io`.
+
+## Self-Hosting & Backups
+
+The `ops/` directory contains a minimal Linux deployment: a systemd unit, Caddy reverse-proxy config, environment template, one-time bootstrap script, and an everyday cross-compile/deploy script.
+
+### Prerequisites
+
+Local machine:
+
+- Rust toolchain with `rustup`
+- `cargo-zigbuild` and `zig` for static musl cross-compilation
+- SSH access to the server, preferably through an alias in `~/.ssh/config`
+- The server must be Debian/Ubuntu with sudo and a public DNS name pointing at it (the supplied Caddyfile uses `otcova.duckdns.org`)
+
+### One-time server setup
+
+```bash
+./ops/setup.sh <ssh-host> [duckdns-token]
+```
+
+The script installs Caddy and curl, creates the `outdraw` service account and `/opt/outdraw/{data,backups}`, installs the systemd/Caddy/env files, configures a narrowly scoped sudoers rule for service restarts, enables Caddy, and optionally installs a 5-minute DuckDNS cron entry. It is idempotent and does not overwrite an existing `/opt/outdraw/outdraw.env`.
+
+### Deploy the backend
+
+```bash
+./ops/deploy.sh <ssh-host>
+# defaults to the SSH alias "outdraw-srv" when omitted
+```
+
+The deploy script probes the remote CPU architecture, maps it to a Rust musl target, builds locally with `cargo zigbuild`, uploads to `outdraw-backend.new`, keeps the previous binary as `outdraw-backend.prev`, atomically swaps it in, restarts the service, and verifies `/health`. A failed health check prints recent logs and a one-line rollback command.
+
+### Initialize the root player
+
+```bash
+ssh <ssh-host> "sudo -u outdraw /opt/outdraw/outdraw-backend --db /opt/outdraw/data/outdraw.db --init-root admin"
+```
+
+Review `/opt/outdraw/outdraw.env` after setup. Production values bind the backend to loopback (`BIND_ADDR=127.0.0.1`) and enable backups (`BACKUP_DIR=/opt/outdraw/backups`). Caddy terminates TLS and proxies to `127.0.0.1:8080`; CORS remains handled only by the Rust backend.
+
+### Automated SQLite backups
+
+When `BACKUP_DIR` is set, the backend checks immediately at startup and every 6 hours. It creates `outdraw-YYYY-MM-DD.db` in UTC using SQLite `VACUUM INTO` through a dedicated connection, writing to a `.tmp` file and renaming atomically. It keeps every backup from the last 14 days, keeps the earliest backup per calendar month for ages 15-90 days, deletes backups older than 90 days, and always keeps the single newest backup overall. Only strict `outdraw-YYYY-MM-DD.db` filenames are eligible for pruning. Backup failures are logged and retried on the next interval without stopping the server.
 
 ## Key Behaviour
 
@@ -116,4 +162,5 @@ cd frontend && npm run typecheck && npm run build
 - `docs/implementation_plan.md` — original architecture and endpoint plan (see AGENTS.md for current realtime/share contracts)
 - `docs/agent_implementation_guide.md` — exact contracts, invariants, pitfalls
 - `docs/technical_report.md` — self-contained technical architecture and operations report
+- `docs/deployment_backup_implementation_guide.md` — deployment/backup implementation guide
 - `AGENTS.md` — implementation/UI notes for future agents
