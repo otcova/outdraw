@@ -5,12 +5,43 @@ pub const MAX_U32: u32 = u32::MAX;
 /// Validates an action payload (without the leading kind byte).
 pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
     match kind {
-        0 => {
-            if payload.len() < 18 {
+        0 | 2 => {
+            let header_len = if kind == 2 { 19 } else { 18 };
+            if payload.len() < header_len {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
                     "Stroke payload too short",
                 ));
+            }
+            if !matches!(payload[4], 0 | 1) {
+                return Err(ApiError::bad_request(
+                    "invalid_stroke",
+                    "Stroke pen type must be 0 or 1",
+                ));
+            }
+            let base_width_x10 = u16::from_le_bytes([payload[5], payload[6]]);
+            if base_width_x10 == 0 {
+                return Err(ApiError::bad_request(
+                    "invalid_stroke",
+                    "Stroke base width must be positive",
+                ));
+            }
+            let x0 = f32::from_le_bytes([payload[9], payload[10], payload[11], payload[12]]);
+            let y0 = f32::from_le_bytes([payload[13], payload[14], payload[15], payload[16]]);
+            if !x0.is_finite() || !y0.is_finite() {
+                return Err(ApiError::bad_request(
+                    "invalid_stroke",
+                    "Stroke origin must be finite",
+                ));
+            }
+            if kind == 2 {
+                let delta_exp = payload[18] as i8;
+                if !(-12..=8).contains(&delta_exp) {
+                    return Err(ApiError::bad_request(
+                        "invalid_stroke",
+                        "Stroke delta exponent must be between -12 and 8",
+                    ));
+                }
             }
             let point_count = u16::from_le_bytes([payload[7], payload[8]]) as usize;
             if point_count == 0 {
@@ -19,7 +50,7 @@ pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
                     "Stroke must contain at least one point",
                 ));
             }
-            let expected = 18usize
+            let expected = header_len
                 .checked_add(5usize.saturating_mul(point_count - 1))
                 .ok_or_else(|| ApiError::bad_request("invalid_stroke", "Invalid point count"))?;
             if payload.len() != expected {
@@ -44,7 +75,7 @@ pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
         }
         _ => Err(ApiError::bad_request(
             "invalid_action_kind",
-            "Action kind must be 0 (stroke) or 1 (erase)",
+            "Action kind must be a stroke (0, 2) or erase (1)",
         )),
     }
 }
@@ -60,16 +91,69 @@ pub fn build_actions_stream(
     revision: i64,
     truncate_to: u32,
     records: &[(i64, u8, Vec<u8>)],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, ApiError> {
+    let revision = u32::try_from(revision)
+        .map_err(|_| ApiError::internal("Action stream revision out of range"))?;
     let mut out =
         Vec::with_capacity(8 + records.iter().map(|(_, _, p)| 9 + p.len()).sum::<usize>());
-    out.extend_from_slice(&(revision as u32).to_le_bytes());
+    out.extend_from_slice(&revision.to_le_bytes());
     out.extend_from_slice(&truncate_to.to_le_bytes());
     for (seq, kind, payload) in records {
-        out.extend_from_slice(&(*seq as u32).to_le_bytes());
+        let seq = u32::try_from(*seq)
+            .map_err(|_| ApiError::internal("Action stream sequence out of range"))?;
+        let len = u32::try_from(payload.len())
+            .map_err(|_| ApiError::internal("Action payload too large"))?;
+        out.extend_from_slice(&seq.to_le_bytes());
         out.push(*kind);
-        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(payload);
     }
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stroke_payload(x: f32, y: f32, pen: u8, width: u16) -> Vec<u8> {
+        let mut p = vec![10, 20, 30, 255, pen];
+        p.extend_from_slice(&width.to_le_bytes());
+        p.extend_from_slice(&1u16.to_le_bytes());
+        p.extend_from_slice(&x.to_le_bytes());
+        p.extend_from_slice(&y.to_le_bytes());
+        p.push(128);
+        p
+    }
+
+    #[test]
+    fn rejects_invalid_stroke_semantics() {
+        for (x, y) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (0.0, f32::NEG_INFINITY)] {
+            let err = validate_payload(0, &stroke_payload(x, y, 0, 25)).unwrap_err();
+            assert_eq!(err.error, "invalid_stroke");
+        }
+        assert_eq!(
+            validate_payload(0, &stroke_payload(0.0, 0.0, 2, 25))
+                .unwrap_err()
+                .error,
+            "invalid_stroke"
+        );
+        assert_eq!(
+            validate_payload(0, &stroke_payload(0.0, 0.0, 0, 0))
+                .unwrap_err()
+                .error,
+            "invalid_stroke"
+        );
+    }
+
+    #[test]
+    fn validates_scaled_v2_stroke_payload() {
+        let mut p = stroke_payload(1.5, -2.5, 0, 25);
+        p.push((-10i8) as u8);
+        validate_payload(2, &p).unwrap();
+        p[18] = 9;
+        assert_eq!(
+            validate_payload(2, &p).unwrap_err().error,
+            "invalid_stroke"
+        );
+    }
 }

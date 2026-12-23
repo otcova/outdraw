@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::error::ApiError;
+
 #[derive(Debug, Deserialize)]
 pub struct CreatePlayerReq {
     pub username: String,
@@ -33,7 +35,6 @@ pub struct PlayerListItem {
     pub id: i64,
     pub username: String,
     pub is_root: bool,
-    pub secret_token: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -142,7 +143,6 @@ pub struct MetaResp {
     pub role: String,
     pub is_host: bool,
     pub revision: i64,
-    pub last_undo_rev: i64,
     pub show_erased_strokes: bool,
     pub share_token: String,
     pub members: Vec<MemberInfo>,
@@ -165,4 +165,33 @@ pub struct FinishFrameReq {
 
 fn default_zoom() -> f64 {
     1.0
+}
+
+fn clean_text(raw: &str, min: usize, max: usize, error: &str, message: &str) -> Result<String, ApiError> {
+    let value = raw.trim();
+    let count = value.chars().count();
+    if count < min || count > max || value.chars().any(|c| c.is_control()) {
+        return Err(ApiError::bad_request(error, message));
+    }
+    Ok(value.to_string())
+}
+
+pub fn validate_username(raw: &str) -> Result<String, ApiError> {
+    clean_text(
+        raw,
+        1,
+        64,
+        "invalid_username",
+        "Username must be 1-64 characters without control characters",
+    )
+}
+
+pub fn validate_title(raw: &str) -> Result<String, ApiError> {
+    clean_text(
+        raw,
+        1,
+        100,
+        "invalid_title",
+        "Title must be 1-100 characters without control characters",
+    )
 }

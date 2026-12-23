@@ -5,11 +5,11 @@ use axum::Json;
 use rusqlite::OptionalExtension;
 use serde_json::json;
 
-use crate::auth::{authenticate, generate_token};
+use crate::auth::{authenticate, generate_token, hash_token};
 use crate::error::ApiError;
 use crate::models::{
-    CreatePlayerReq, CreatePlayerResp, MeResp, PatchPlayerReq, PlayerGame, PlayerGameInvitation,
-    PlayerListItem, RotateTokenResp,
+    validate_username, CreatePlayerReq, CreatePlayerResp, MeResp, PatchPlayerReq, PlayerGame,
+    PlayerGameInvitation, PlayerListItem, RotateTokenResp,
 };
 use crate::AppState;
 
@@ -17,7 +17,7 @@ pub async fn me(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<MeResp>, ApiError> {
-    let conn = state.lock()?;
+    let conn = state.read()?;
     let player = authenticate(&conn, &headers)?;
 
     let mut stmt = conn.prepare(
@@ -96,17 +96,12 @@ pub async fn create_player(
     if !actor.is_root {
         return Err(ApiError::forbidden("Root access required"));
     }
-    let username = req.username.trim().to_string();
-    if username.is_empty() {
-        return Err(ApiError::bad_request(
-            "invalid_username",
-            "Username cannot be empty",
-        ));
-    }
+    let username = validate_username(&req.username)?;
     let token = generate_token();
+    let token_hash = hash_token(&token);
     conn.execute(
-        "INSERT INTO players (username, secret_token, is_root) VALUES (?1, ?2, ?3)",
-        rusqlite::params![username, token, if req.is_root { 1 } else { 0 }],
+        "INSERT INTO players (username, token_hash, is_root) VALUES (?1, ?2, ?3)",
+        rusqlite::params![username, token_hash, if req.is_root { 1 } else { 0 }],
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(err, _)
@@ -122,6 +117,7 @@ pub async fn create_player(
         username,
         secret_token: token,
     };
+    drop(conn);
     state.notify_global("players");
     Ok((StatusCode::CREATED, Json(resp)).into_response())
 }
@@ -137,13 +133,7 @@ pub async fn patch_player(
     if !actor.is_root && actor.id != id {
         return Err(ApiError::forbidden("You can only change your own username"));
     }
-    let username = req.username.unwrap_or_default().trim().to_string();
-    if username.is_empty() {
-        return Err(ApiError::bad_request(
-            "invalid_username",
-            "Username cannot be empty",
-        ));
-    }
+    let username = validate_username(req.username.as_deref().unwrap_or(""))?;
     let exists: Option<i64> = conn
         .query_row("SELECT id FROM players WHERE id = ?1", [id], |r| r.get(0))
         .optional()?;
@@ -162,6 +152,7 @@ pub async fn patch_player(
         }
         other => ApiError::from(other),
     })?;
+    drop(conn);
     state.notify_global("players");
     Ok(Json(json!({"id": id, "username": username})))
 }
@@ -170,19 +161,17 @@ pub async fn list_players(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<PlayerListItem>>, ApiError> {
-    let conn = state.lock()?;
+    let conn = state.read()?;
     let actor = authenticate(&conn, &headers)?;
     if !actor.is_root {
         return Err(ApiError::forbidden("Root access required"));
     }
-    let mut stmt =
-        conn.prepare("SELECT id, username, is_root, secret_token FROM players ORDER BY id ASC")?;
+    let mut stmt = conn.prepare("SELECT id, username, is_root FROM players ORDER BY id ASC")?;
     let rows = stmt.query_map([], |row| {
         Ok(PlayerListItem {
             id: row.get(0)?,
             username: row.get(1)?,
             is_root: row.get::<_, i64>(2)? != 0,
-            secret_token: row.get(3)?,
         })
     })?;
     let mut out = Vec::new();
@@ -211,10 +200,13 @@ pub async fn rotate_token(
         return Err(ApiError::not_found("player_not_found", "Player not found"));
     }
     let token = generate_token();
+    let token_hash = hash_token(&token);
     conn.execute(
-        "UPDATE players SET secret_token = ?1 WHERE id = ?2",
-        rusqlite::params![token, id],
+        "UPDATE players SET token_hash = ?1 WHERE id = ?2",
+        rusqlite::params![token_hash, id],
     )?;
+    drop(conn);
+    state.cancel_sockets_for_player(id);
     state.notify_global("players");
     Ok(Json(RotateTokenResp {
         id,
@@ -222,7 +214,32 @@ pub async fn rotate_token(
     }))
 }
 
-#[allow(dead_code)]
-pub fn _json_error(status: StatusCode, error: &str) -> Response {
-    (status, Json(json!({ "error": error }))).into_response()
+pub async fn admin_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let schema_version: i64 = {
+        let conn = state.read()?;
+        let actor = authenticate(&conn, &headers)?;
+        if !actor.is_root {
+            return Err(ApiError::forbidden("Root access required"));
+        }
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0))?
+    };
+    let sizes = crate::admin_db_sizes(state.db.path.as_deref().map(std::path::Path::new));
+    let backup_status = state
+        .backup_status
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+    let backup_dir = state
+        .backup_dir()
+        .map(|path| path.display().to_string());
+    Ok(Json(json!({
+        "schema_version": schema_version,
+        "database": sizes,
+        "active_ws": state.active_ws_count(),
+        "backup_dir": backup_dir,
+        "backups": backup_status,
+    })))
 }

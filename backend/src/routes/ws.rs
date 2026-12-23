@@ -1,15 +1,55 @@
+use std::time::{Duration, Instant};
+
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::Json;
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
+use serde_json::json;
 
-use crate::AppState;
+use crate::auth::authenticate;
+use crate::error::ApiError;
+use crate::{AppState, WsPrincipal};
 
 #[derive(Debug, Deserialize)]
 pub struct WsQuery {
-    pub token: Option<String>,
+    pub ticket: Option<String>,
+}
+
+pub async fn create_ticket(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let player = {
+        let conn = state.read()?;
+        authenticate(&conn, &headers)?
+    };
+    let ticket = state.issue_ws_ticket(WsPrincipal::Player {
+        player_id: player.id,
+        is_root: player.is_root,
+    });
+    Ok(Json(json!({"ticket": ticket, "expires_in": 30})))
+}
+
+pub async fn create_share_ticket(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let game_id: Option<i64> = {
+        let conn = state.read()?;
+        conn.query_row(
+            "SELECT id FROM games WHERE share_token = ?1",
+            [&token],
+            |row| row.get(0),
+        )
+        .optional()?
+    };
+    let game_id =
+        game_id.ok_or_else(|| ApiError::not_found("share_not_found", "Share link not found"))?;
+    let ticket = state.issue_ws_ticket(WsPrincipal::Share { game_id });
+    Ok(Json(json!({"ticket": ticket, "expires_in": 30})))
 }
 
 pub async fn connect(
@@ -17,55 +57,49 @@ pub async fn connect(
     State(state): State<AppState>,
     Query(query): Query<WsQuery>,
 ) -> Response {
-    let token = query.token.unwrap_or_default();
-    if token.is_empty() {
-        return (StatusCode::UNAUTHORIZED, "Missing token").into_response();
-    }
-    let valid = {
-        let Ok(conn) = state.lock() else {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Database unavailable").into_response();
-        };
-        let player: Option<i64> = {
-            match conn
-                .query_row(
-                    "SELECT id FROM players WHERE secret_token = ?1",
-                    [&token],
-                    |r| r.get(0),
-                )
-                .optional()
-            {
-                Ok(v) => v,
-                Err(_) => {
-                    return (StatusCode::INTERNAL_SERVER_ERROR, "Database error").into_response()
-                }
-            }
-        };
-        if player.is_some() {
-            true
-        } else {
-            match conn
-                .query_row(
-                    "SELECT id FROM games WHERE share_token = ?1",
-                    [&token],
-                    |r| r.get::<_, i64>(0),
-                )
-                .optional()
-            {
-                Ok(v) => v.is_some(),
-                Err(_) => false,
-            }
-        }
+    let Some(ticket) = query.ticket.filter(|ticket| !ticket.is_empty()) else {
+        return (StatusCode::UNAUTHORIZED, "Missing ticket").into_response();
     };
-    if !valid {
-        return (StatusCode::UNAUTHORIZED, "Invalid token").into_response();
-    }
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    let Some(principal) = state.consume_ws_ticket(&ticket) else {
+        return (StatusCode::UNAUTHORIZED, "Invalid or expired ticket").into_response();
+    };
+    let Some(slot) = state.try_acquire_ws_slot() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "Too many connections").into_response();
+    };
+    ws.on_upgrade(move |socket| handle_socket(socket, state, principal, slot))
 }
 
-async fn handle_socket(mut socket: WebSocket, state: AppState) {
-    let mut rx = state.events.subscribe();
+async fn handle_socket(
+    mut socket: WebSocket,
+    state: AppState,
+    principal: WsPrincipal,
+    slot: crate::WsSlot,
+) {
+    let (socket_id, mut cancel_rx) = state.register_socket(principal);
+    let mut rx = state.subscribe_principal(principal);
+    let mut heartbeat = tokio::time::interval_at(
+        tokio::time::Instant::now() + Duration::from_secs(30),
+        Duration::from_secs(30),
+    );
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_seen = Instant::now();
+
     loop {
         tokio::select! {
+            changed = cancel_rx.changed() => {
+                if changed.is_err() || *cancel_rx.borrow() {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+            }
+            _ = heartbeat.tick() => {
+                if last_seen.elapsed() > Duration::from_secs(90) {
+                    break;
+                }
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
             event = rx.recv() => {
                 match event {
                     Ok(message) => {
@@ -73,17 +107,34 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
                             break;
                         }
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let resync = json!({"type": "resync"}).to_string();
+                        if socket.send(Message::Text(resync.into())).await.is_err() {
+                            break;
+                        }
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
             incoming = socket.recv() => {
                 match incoming {
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Err(_)) => break,
-                    _ => {}
+                    Some(Ok(message)) => {
+                        last_seen = Instant::now();
+                        match message {
+                            Message::Close(_) => break,
+                            Message::Ping(data) => {
+                                if socket.send(Message::Pong(data)).await.is_err() {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Some(Err(_)) | None => break,
                 }
             }
         }
     }
+    state.unregister_socket(socket_id);
+    drop(slot);
 }

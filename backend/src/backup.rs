@@ -1,331 +1,392 @@
-use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info, warn};
 
-pub type Date = (i32, u32, u32);
+const BACKUP_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const LATEST_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const MID_MATURITY_AGE: Duration = Duration::from_secs(5 * 24 * 60 * 60);
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const LATEST_NAME: &str = "outdraw-latest.db.gz";
+const MID_NAME: &str = "outdraw-mid.db.gz";
+const OLD_NAME: &str = "outdraw-old.db.gz";
+const PRE_MIGRATION_NAME: &str = "outdraw-pre-migration.db.gz";
 
-const BACKUP_PREFIX: &str = "outdraw-";
-const BACKUP_SUFFIX: &str = ".db";
-const BACKUP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-const DAILY_KEEP_DAYS: i64 = 14;
-const MONTHLY_KEEP_DAYS: i64 = 90;
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BackupStatus {
+    pub last_attempt_at: Option<i64>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+}
 
-/// Run the backup loop until the process exits.
-///
-/// The first check runs immediately (so a restarted server gets a backup for
-/// today if one is missing), then every six hours. A failure is logged and
-/// retried on the next tick; it never stops the HTTP server.
-pub async fn run_backup_loop(db_path: PathBuf, backup_dir: PathBuf) {
-    let mut interval = tokio::time::interval(BACKUP_INTERVAL);
+pub type SharedBackupStatus = Arc<Mutex<BackupStatus>>;
+
+fn now_epoch() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Run the retired 14-day rotation every six hours while keeping a daily latest
+/// snapshot and staggering two older generations.
+pub async fn run_backup_loop(
+    db_path: PathBuf,
+    backup_dir: PathBuf,
+    cancel: CancellationToken,
+    status: SharedBackupStatus,
+) {
+    let mut interval = tokio::time::interval(BACKUP_CHECK_INTERVAL);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
-        interval.tick().await;
-        let today = utc_today();
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = interval.tick() => {}
+        }
+
+        let latest = backup_dir.join(LATEST_NAME);
+        let needs_backup = match latest.metadata().and_then(|m| m.modified()) {
+            Ok(modified) => SystemTime::now()
+                .duration_since(modified)
+                .map(|age| age >= LATEST_MAX_AGE)
+                .unwrap_or(false),
+            Err(_) => true,
+        };
+        if !needs_backup {
+            continue;
+        }
+
         let db_path = db_path.clone();
         let backup_dir = backup_dir.clone();
-        match tokio::task::spawn_blocking(move || backup_database(&db_path, &backup_dir, today))
-            .await
-        {
-            Ok(Ok(Some(path))) => {
-                eprintln!("SQLite backup created: {}", path.display());
+        let result = tokio::task::spawn_blocking(move || {
+            daily_rotation(&db_path, &backup_dir, SystemTime::now())
+        })
+        .await;
+        let now = now_epoch();
+        match result {
+            Ok(Ok(path)) => {
+                let mut guard = status.lock().unwrap_or_else(|e| e.into_inner());
+                guard.last_attempt_at = Some(now);
+                guard.last_success_at = Some(now);
+                guard.last_error = None;
+                info!(path = %path.display(), "SQLite backup created");
             }
-            Ok(Ok(None)) => {}
             Ok(Err(error)) => {
-                eprintln!("SQLite backup failed: {error}");
+                let mut guard = status.lock().unwrap_or_else(|e| e.into_inner());
+                guard.last_attempt_at = Some(now);
+                guard.last_error = Some(error.clone());
+                error!(%error, "SQLite backup failed");
             }
             Err(error) => {
-                eprintln!("SQLite backup task failed: {error}");
+                let mut guard = status.lock().unwrap_or_else(|e| e.into_inner());
+                guard.last_attempt_at = Some(now);
+                guard.last_error = Some(error.to_string());
+                error!(%error, "SQLite backup task failed");
             }
         }
     }
 }
 
-/// Create one UTC-dated snapshot and prune the backup directory.
-///
-/// Returns `Ok(None)` when today's snapshot already exists. Pruning still
-/// runs in that case, so a restart cannot postpone retention cleanup.
-pub fn backup_database(
+/// Daily SQLite maintenance on its own connection.
+pub async fn run_maintenance_loop(db_path: PathBuf, cancel: CancellationToken) {
+    let start = tokio::time::Instant::now() + MAINTENANCE_INTERVAL;
+    let mut interval = tokio::time::interval_at(start, MAINTENANCE_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = interval.tick() => {}
+        }
+        let db_path = db_path.clone();
+        let result = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let conn = Connection::open(&db_path)
+                .map_err(|e| format!("open database for maintenance: {e}"))?;
+            conn.busy_timeout(Duration::from_secs(30))
+                .map_err(|e| format!("set maintenance busy timeout: {e}"))?;
+            conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);")
+                .map_err(|e| format!("run database maintenance: {e}"))?;
+            Ok(())
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!(%error, "SQLite maintenance failed"),
+            Err(error) => warn!(%error, "SQLite maintenance task failed"),
+        }
+    }
+}
+
+/// Create/rotate the three compressed backup slots.
+pub fn daily_rotation(
     db_path: &Path,
     backup_dir: &Path,
-    today: Date,
-) -> Result<Option<PathBuf>, String> {
+    now: SystemTime,
+) -> Result<PathBuf, String> {
     fs::create_dir_all(backup_dir)
         .map_err(|e| format!("create backup directory {}: {e}", backup_dir.display()))?;
+    let latest = backup_dir.join(LATEST_NAME);
+    let mid = backup_dir.join(MID_NAME);
+    let old = backup_dir.join(OLD_NAME);
 
-    let filename = backup_filename(today);
-    let final_path = backup_dir.join(&filename);
-    let temp_path = backup_dir.join(format!("{filename}.tmp"));
-    let created = !final_path.exists();
+    create_compressed_snapshot(db_path, &latest)?;
 
-    if created {
-        if let Err(error) = fs::remove_file(&temp_path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!(
-                    "remove stale backup temp {}: {error}",
-                    temp_path.display()
-                ));
+    if !mid.exists() {
+        atomic_copy(&latest, &mid)?;
+    } else {
+        let mid_modified = mid
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|e| format!("inspect mid backup {}: {e}", mid.display()))?;
+        let age = now.duration_since(mid_modified).unwrap_or_default();
+        if age >= MID_MATURITY_AGE {
+            if old.exists() {
+                if let Err(error) = fs::rename(&mid, &old) {
+                    if error.kind() != io::ErrorKind::AlreadyExists {
+                        return Err(format!(
+                            "promote backup {} -> {}: {error}",
+                            mid.display(),
+                            old.display()
+                        ));
+                    }
+                    fs::remove_file(&old)
+                        .map_err(|e| format!("remove old backup {}: {e}", old.display()))?;
+                    fs::rename(&mid, &old).map_err(|e| {
+                        format!(
+                            "promote backup {} -> {}: {e}",
+                            mid.display(),
+                            old.display()
+                        )
+                    })?;
+                }
+            } else {
+                fs::rename(&mid, &old).map_err(|e| {
+                    format!(
+                        "promote backup {} -> {}: {e}",
+                        mid.display(),
+                        old.display()
+                    )
+                })?;
             }
+            atomic_copy(&latest, &mid)?;
         }
+    }
+    Ok(latest)
+}
 
-        let temp_for_sql = temp_path.to_string_lossy().to_string();
+/// Create a compressed snapshot that is never touched by daily rotation.
+pub fn create_pre_migration_backup(db_path: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(backup_dir)
+        .map_err(|e| format!("create backup directory {}: {e}", backup_dir.display()))?;
+    let target = backup_dir.join(PRE_MIGRATION_NAME);
+    create_compressed_snapshot(db_path, &target)?;
+    Ok(target)
+}
+
+/// VACUUM INTO a temporary SQLite file, verify it with quick_check, compress
+/// it to a 0600 `.tmp` gzip file, and atomically rename it into place.
+pub fn create_compressed_snapshot(db_path: &Path, target_path: &Path) -> Result<(), String> {
+    if let Some(parent) = target_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("create snapshot directory {}: {e}", parent.display()))?;
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_sqlite = target_path.with_file_name(format!(
+        ".outdraw-snapshot-{}-{nonce}.sqlite",
+        std::process::id()
+    ));
+    let temp_gz = target_path.with_file_name(format!(
+        "{}.tmp",
+        target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("outdraw")
+    ));
+    let _ = fs::remove_file(&temp_sqlite);
+    let _ = fs::remove_file(&temp_gz);
+
+    let result = (|| -> Result<(), String> {
+        let temp_sql = temp_sqlite.to_string_lossy().to_string();
         let conn = Connection::open(db_path)
             .map_err(|e| format!("open source database {}: {e}", db_path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))
-            .map_err(|e| format!("set backup busy timeout: {e}"))?;
-        conn.execute("VACUUM INTO ?1", [&temp_for_sql])
-            .map_err(|e| format!("VACUUM INTO {}: {e}", temp_path.display()))?;
+        conn.busy_timeout(Duration::from_secs(30))
+            .map_err(|e| format!("set snapshot busy timeout: {e}"))?;
+        conn.execute("VACUUM INTO ?1", [&temp_sql])
+            .map_err(|e| format!("VACUUM INTO {}: {e}", temp_sqlite.display()))?;
         drop(conn);
 
-        if let Err(error) = fs::rename(&temp_path, &final_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(format!(
-                "rename backup {} -> {}: {error}",
-                temp_path.display(),
-                final_path.display()
-            ));
-        }
-    }
+        compress_verified_snapshot(&temp_sqlite, target_path)
+    })();
 
-    prune_backups(backup_dir, today)?;
-    if created {
-        Ok(Some(final_path))
-    } else {
-        Ok(None)
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp_sqlite);
+        let _ = fs::remove_file(&temp_gz);
+        return Err(error);
     }
+    let _ = fs::remove_file(&temp_sqlite);
+    Ok(())
 }
 
-/// Delete backups according to the daily/monthly retention policy.
-pub fn prune_backups(backup_dir: &Path, today: Date) -> Result<Vec<PathBuf>, String> {
-    let mut files: Vec<(Date, PathBuf)> = Vec::new();
-    let entries = fs::read_dir(backup_dir)
-        .map_err(|e| format!("read backup directory {}: {e}", backup_dir.display()))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| format!("read backup directory entry: {e}"))?;
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        let Some(date) = parse_backup_date(name) else {
-            continue;
-        };
-        let is_file = entry
-            .file_type()
-            .map_err(|e| format!("inspect backup file {}: {e}", path.display()))?
-            .is_file();
-        if is_file {
-            files.push((date, path));
-        }
-    }
+fn compress_verified_snapshot(temp_sqlite: &Path, target_path: &Path) -> Result<(), String> {
+    verify_sqlite(temp_sqlite)?;
 
-    let existing: Vec<Date> = files.iter().map(|(date, _)| *date).collect();
-    let delete_dates = select_backups_to_delete(today, &existing);
-    let mut deleted = Vec::new();
-    for date in delete_dates {
-        for (candidate_date, path) in &files {
-            if *candidate_date == date && path.exists() {
-                match fs::remove_file(path) {
-                    Ok(()) => deleted.push(path.clone()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(format!("delete backup {}: {error}", path.display()));
-                    }
-                }
+    let temp_gz = target_path.with_file_name(format!(
+        "{}.tmp",
+        target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("outdraw")
+    ));
+    let result = (|| -> Result<(), String> {
+        let input = File::open(temp_sqlite)
+            .map_err(|e| format!("open snapshot {}: {e}", temp_sqlite.display()))?;
+        let output = create_private_file(&temp_gz)
+            .map_err(|e| format!("create backup temp {}: {e}", temp_gz.display()))?;
+        let mut encoder = GzEncoder::new(output, Compression::default());
+        io::copy(&mut std::io::BufReader::new(input), &mut encoder)
+            .map_err(|e| format!("compress snapshot {}: {e}", target_path.display()))?;
+        let mut output = encoder
+            .finish()
+            .map_err(|e| format!("finish compressed snapshot {}: {e}", target_path.display()))?;
+        output
+            .flush()
+            .map_err(|e| format!("flush compressed snapshot {}: {e}", target_path.display()))?;
+        output
+            .sync_all()
+            .map_err(|e| format!("sync compressed snapshot {}: {e}", target_path.display()))?;
+        drop(output);
+
+        fs::rename(&temp_gz, target_path).map_err(|e| {
+            format!(
+                "rename backup {} -> {}: {e}",
+                temp_gz.display(),
+                target_path.display()
+            )
+        })?;
+        set_private_permissions(target_path)?;
+        if let Some(parent) = target_path.parent() {
+            if let Ok(dir) = File::open(parent) {
+                let _ = dir.sync_all();
             }
         }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_gz);
     }
-    Ok(deleted)
+    result
 }
 
-/// Select backup dates to delete.
-///
-/// Policy:
-/// - keep every backup aged 0..=14 days;
-/// - for ages 15..=90, keep the earliest date in each calendar month;
-/// - delete everything older than 90 days;
-/// - always keep the single most recent backup overall.
-pub fn select_backups_to_delete(today: Date, existing: &[Date]) -> Vec<Date> {
-    let today_days = days_from_civil(today);
-    let mut unique: Vec<Date> = existing.to_vec();
-    unique.sort_by_key(|date| days_from_civil(*date));
-    unique.dedup();
-
-    let mut monthly_keep: HashMap<(i32, u32), Date> = HashMap::new();
-    for date in &unique {
-        let age = today_days - days_from_civil(*date);
-        if (DAILY_KEEP_DAYS + 1..=MONTHLY_KEEP_DAYS).contains(&age) {
-            let month = (date.0, date.1);
-            monthly_keep
-                .entry(month)
-                .and_modify(|earliest| {
-                    if days_from_civil(*date) < days_from_civil(*earliest) {
-                        *earliest = *date;
-                    }
-                })
-                .or_insert(*date);
-        }
-    }
-
-    let newest = unique
-        .iter()
-        .max_by_key(|date| days_from_civil(**date))
-        .copied();
-    let mut delete = Vec::new();
-    for date in &unique {
-        let age = today_days - days_from_civil(*date);
-        let should_delete = if age <= DAILY_KEEP_DAYS {
-            false
-        } else if age <= MONTHLY_KEEP_DAYS {
-            monthly_keep.get(&(date.0, date.1)) != Some(date)
-        } else {
-            true
-        };
-        if should_delete && Some(*date) != newest {
-            delete.push(*date);
-        }
-    }
-    delete.sort_by_key(|date| days_from_civil(*date));
-    delete
-}
-
-fn backup_filename(date: Date) -> String {
-    format!(
-        "{BACKUP_PREFIX}{:04}-{:02}-{:02}{BACKUP_SUFFIX}",
-        date.0, date.1, date.2
+fn verify_sqlite(path: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-}
-
-fn parse_backup_date(name: &str) -> Option<Date> {
-    let stem = name
-        .strip_prefix(BACKUP_PREFIX)?
-        .strip_suffix(BACKUP_SUFFIX)?;
-    let mut parts = stem.split('-');
-    let year = parts.next()?.parse::<i32>().ok()?;
-    let month = parts.next()?.parse::<u32>().ok()?;
-    let day = parts.next()?.parse::<u32>().ok()?;
-    if parts.next().is_some() || stem.len() != 10 {
-        return None;
+    .map_err(|e| format!("open snapshot for verification {}: {e}", path.display()))?;
+    let result: String = conn
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|e| format!("quick_check {}: {e}", path.display()))?;
+    if result != "ok" {
+        return Err(format!(
+            "snapshot verification failed for {}: {result}",
+            path.display()
+        ));
     }
-    let date = (year, month, day);
-    if civil_from_days(days_from_civil(date)) != date {
-        return None;
+    Ok(())
+}
+
+fn atomic_copy(source: &Path, target: &Path) -> Result<(), String> {
+    let temp = target.with_file_name(format!(
+        "{}.copy.tmp",
+        target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("outdraw")
+    ));
+    let _ = fs::remove_file(&temp);
+    let result = (|| -> Result<(), String> {
+        fs::copy(source, &temp).map_err(|e| {
+            format!(
+                "copy backup {} -> {}: {e}",
+                source.display(),
+                temp.display()
+            )
+        })?;
+        set_private_permissions(&temp)?;
+        if let Ok(file) = File::open(&temp) {
+            let _ = file.sync_all();
+        }
+        fs::rename(&temp, target).map_err(|e| {
+            format!(
+                "rename backup copy {} -> {}: {e}",
+                temp.display(),
+                target.display()
+            )
+        })?;
+        set_private_permissions(target)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
     }
-    Some(date)
+    result
 }
 
-fn utc_today() -> Date {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
-    civil_from_days(seconds.div_euclid(86_400))
+fn create_private_file(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    set_private_permissions(path).map_err(|e| io::Error::other(e))?;
+    Ok(file)
 }
 
-/// Days since 1970-01-01 for a proleptic Gregorian date.
-/// Based on Howard Hinnant's civil-from-days algorithm.
-fn days_from_civil(date: Date) -> i64 {
-    let (year, month, day) = date;
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
-    let year_of_era = year - era * 400;
-    let month_prime = (month as i32 + 9) % 12;
-    let day_of_year = (153 * month_prime + 2) / 5 + day as i32 - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era as i64 * 146_097 + day_of_era as i64 - 719_468
-}
-
-/// Inverse of [`days_from_civil`].
-fn civil_from_days(days: i64) -> Date {
-    let days = days + 719_468;
-    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    let year = year + if month <= 2 { 1 } else { 0 };
-    (year as i32, month as u32, day as u32)
+fn set_private_permissions(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("set backup permissions {}: {e}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet};
 
-    fn shift_date(date: Date, days: i64) -> Date {
-        civil_from_days(days_from_civil(date) + days)
-    }
-
-    #[test]
-    fn daily_and_monthly_retention_keeps_recent_and_one_per_month() {
-        let today = (2026, 6, 1);
-        let existing: Vec<Date> = (0..120).map(|days| shift_date(today, -days)).collect();
-        let delete: HashSet<Date> = select_backups_to_delete(today, &existing)
-            .into_iter()
-            .collect();
-
-        for days in 0..=14 {
-            assert!(
-                !delete.contains(&shift_date(today, -days)),
-                "recent backup {days} days old should be kept"
-            );
-        }
-
-        let mut monthly: HashMap<(i32, u32), Vec<Date>> = HashMap::new();
-        for days in 15..=90 {
-            let date = shift_date(today, -days);
-            monthly.entry((date.0, date.1)).or_default().push(date);
-        }
-        for (month, mut dates) in monthly {
-            dates.sort_by_key(|date| days_from_civil(*date));
-            let keep = dates[0];
-            assert!(
-                !delete.contains(&keep),
-                "earliest {month:?} backup should be kept"
-            );
-            for date in dates.iter().skip(1) {
-                assert!(
-                    delete.contains(date),
-                    "other {month:?} backups should be deleted"
-                );
-            }
-        }
-
-        for days in 91..120 {
-            assert!(
-                delete.contains(&shift_date(today, -days)),
-                "backup {days} days old should be deleted"
-            );
-        }
-    }
-
-    #[test]
-    fn safety_floor_keeps_only_very_old_backup() {
-        let today = (2026, 6, 1);
-        let old = shift_date(today, -200);
-        assert!(select_backups_to_delete(today, &[old]).is_empty());
-    }
-
-    #[test]
-    fn vacuum_into_creates_readable_wal_snapshot() {
+    fn temp_dir(label: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "outdraw-backup-test-{}-{nanos}",
+        std::env::temp_dir().join(format!(
+            "outdraw-backup-{label}-{}-{nanos}",
             std::process::id()
-        ));
-        let source = root.join("source.db");
-        let backups = root.join("backups");
-        fs::create_dir_all(&backups).unwrap();
+        ))
+    }
 
+    fn make_source(dir: &Path) -> PathBuf {
+        let source = dir.join("source.db");
+        fs::create_dir_all(dir).unwrap();
         let conn = Connection::open(&source).unwrap();
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -333,31 +394,78 @@ mod tests {
              INSERT INTO notes (body) VALUES ('hello backup');",
         )
         .unwrap();
+        source
+    }
 
-        let today = (2026, 6, 1);
-        let created = backup_database(&source, &backups, today)
-            .expect("backup should succeed")
-            .expect("snapshot should be created");
-        assert_eq!(
-            created.file_name().and_then(|name| name.to_str()),
-            Some("outdraw-2026-06-01.db")
-        );
+    #[test]
+    fn daily_rotation_creates_latest_mid_and_promotes_mid_to_old() {
+        let root = temp_dir("rotation");
+        let source = make_source(&root.join("data"));
+        let backups = root.join("backups");
 
-        let snapshot = Connection::open(&created).unwrap();
-        let body: String = snapshot
-            .query_row("SELECT body FROM notes WHERE id = 1", [], |row| row.get(0))
+        let now = SystemTime::now();
+        let latest = daily_rotation(&source, &backups, now).unwrap();
+        assert!(latest.exists());
+        assert!(backups.join(MID_NAME).exists());
+        assert!(!backups.join(OLD_NAME).exists());
+
+        // Age mid past the five-day maturity threshold.
+        let mid = backups.join(MID_NAME);
+        let mid_file = OpenOptions::new().write(true).open(&mid).unwrap();
+        mid_file
+            .set_modified(now - Duration::from_secs(6 * 24 * 60 * 60))
             .unwrap();
-        assert_eq!(body, "hello backup");
+        drop(mid_file);
 
-        assert!(
-            backup_database(&source, &backups, today)
-                .expect("second check should succeed")
-                .is_none(),
-            "same-day backup should not be duplicated"
-        );
+        daily_rotation(&source, &backups, now).unwrap();
+        assert!(backups.join(OLD_NAME).exists());
+        assert!(backups.join(MID_NAME).exists());
 
-        drop(snapshot);
-        drop(conn);
+        // Latest and old snapshots are valid gzip-compressed SQLite databases.
+        let decoder = flate2::read::GzDecoder::new(File::open(&latest).unwrap());
+        let unpacked = root.join("unpacked.db");
+        let mut out = File::create(&unpacked).unwrap();
+        io::copy(&mut std::io::BufReader::new(decoder), &mut out).unwrap();
+        drop(out);
+        verify_sqlite(&unpacked).unwrap();
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pre_migration_backup_is_never_touched_by_daily_rotation() {
+        let root = temp_dir("premigration");
+        let source = make_source(&root.join("data"));
+        let backups = root.join("backups");
+        let pre = create_pre_migration_backup(&source, &backups).unwrap();
+        let before = fs::read(&pre).unwrap();
+
+        daily_rotation(&source, &backups, SystemTime::now()).unwrap();
+        daily_rotation(&source, &backups, SystemTime::now()).unwrap();
+
+        assert!(pre.exists());
+        assert_eq!(fs::read(&pre).unwrap(), before);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_quick_check_cleans_temp_files_without_overwriting_existing_snapshot() {
+        let root = temp_dir("quick-check");
+        fs::create_dir_all(&root).unwrap();
+        let bad = root.join("bad.sqlite");
+        fs::write(&bad, b"not a sqlite database").unwrap();
+        let target = root.join(LATEST_NAME);
+        fs::write(&target, b"existing snapshot").unwrap();
+
+        assert!(compress_verified_snapshot(&bad, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"existing snapshot");
+        let leftovers: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+
         let _ = fs::remove_dir_all(root);
     }
 }

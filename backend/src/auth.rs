@@ -3,6 +3,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::RngCore;
 use rusqlite::{Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
 
 use crate::error::ApiError;
 
@@ -17,6 +18,13 @@ pub fn generate_token() -> String {
     let mut bytes = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Hash a player/share secret for storage. Player tokens are never stored in
+/// plaintext in SQLite.
+pub fn hash_token(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
 }
 
 pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
@@ -37,10 +45,11 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
 
 pub fn authenticate(conn: &Connection, headers: &HeaderMap) -> Result<AuthPlayer, ApiError> {
     let token = bearer_token(headers).ok_or_else(ApiError::unauthorized)?;
+    let token_hash = hash_token(&token);
     let player = conn
         .query_row(
-            "SELECT id, username, is_root FROM players WHERE secret_token = ?1",
-            [&token],
+            "SELECT id, username, is_root FROM players WHERE token_hash = ?1",
+            [&token_hash],
             |row| {
                 Ok(AuthPlayer {
                     id: row.get(0)?,

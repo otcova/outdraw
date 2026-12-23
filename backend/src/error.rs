@@ -65,12 +65,13 @@ impl From<rusqlite::Error> for ApiError {
             rusqlite::Error::SqliteFailure(e, ref msg)
                 if e.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                ApiError::conflict(
-                    "constraint_violation",
-                    msg.clone().unwrap_or_else(|| "Conflict".to_string()),
-                )
+                tracing::warn!(error = ?msg, "database constraint violation");
+                ApiError::conflict("constraint_violation", "Database conflict")
             }
-            other => ApiError::internal(other.to_string()),
+            other => {
+                tracing::error!(error = %other, "database error");
+                ApiError::internal("Internal server error")
+            }
         }
     }
 }

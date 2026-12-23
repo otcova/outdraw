@@ -5,7 +5,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rusqlite::{OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::auth::{authenticate, AuthPlayer};
 use crate::binary::{build_actions_stream, read_u32_le, validate_payload, MAX_U32};
@@ -17,9 +17,10 @@ use crate::AppState;
 struct GameRow {
     host_player_id: i64,
     revision: i64,
-    last_undo_rev: i64,
     show_erased_strokes: bool,
     share_token: String,
+    truncation_floor_rev: i64,
+    truncation_floor_seq: i64,
 }
 
 struct OpenFrame {
@@ -28,22 +29,48 @@ struct OpenFrame {
     end_seq: i64,
 }
 
+struct UndoResult {
+    new_rev: i64,
+    frame_deleted: bool,
+    deleted_from_seq: i64,
+    deleted_count: i64,
+    end_seq: i64,
+}
+
 fn load_game(conn: &rusqlite::Connection, game_id: i64) -> Result<GameRow, ApiError> {
-    let row: Option<(i64, i64, i64, i64, String)> = conn
+    let row: Option<(i64, i64, i64, String, i64, i64)> = conn
         .query_row(
-            "SELECT host_player_id, revision, last_undo_rev, show_erased_strokes, COALESCE(share_token, '') FROM games WHERE id = ?1",
+            "SELECT host_player_id, revision, show_erased_strokes, COALESCE(share_token, ''),
+                    truncation_floor_rev, truncation_floor_seq
+               FROM games WHERE id = ?1",
             [game_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
         )
         .optional()?;
-    let (host_player_id, revision, last_undo_rev, show_erased_strokes, share_token) =
-        row.ok_or_else(|| ApiError::not_found("game_not_found", "Game not found"))?;
+    let (
+        host_player_id,
+        revision,
+        show_erased_strokes,
+        share_token,
+        truncation_floor_rev,
+        truncation_floor_seq,
+    ) = row.ok_or_else(|| ApiError::not_found("game_not_found", "Game not found"))?;
     Ok(GameRow {
         host_player_id,
         revision,
-        last_undo_rev,
         show_erased_strokes: show_erased_strokes != 0,
         share_token,
+        truncation_floor_rev,
+        truncation_floor_seq,
     })
 }
 
@@ -154,29 +181,32 @@ fn build_meta(
     game: &GameRow,
     role: String,
     is_host: bool,
+    include_members: bool,
 ) -> Result<MetaResp, ApiError> {
-    let mut members_stmt = conn.prepare(
-        r#"
-        SELECT p.id, p.username, m.role, m.status
-          FROM game_memberships m
-          JOIN players p ON p.id = m.player_id
-         WHERE m.game_id = ?1
-         ORDER BY p.id ASC
-        "#,
-    )?;
-    let member_rows = members_stmt.query_map([game_id], |row| {
-        let id: i64 = row.get(0)?;
-        Ok(MemberInfo {
-            id,
-            username: row.get(1)?,
-            role: row.get(2)?,
-            is_host: id == game.host_player_id,
-            status: row.get(3)?,
-        })
-    })?;
     let mut members = Vec::new();
-    for m in member_rows {
-        members.push(m?);
+    if include_members {
+        let mut members_stmt = conn.prepare(
+            r#"
+            SELECT p.id, p.username, m.role, m.status
+              FROM game_memberships m
+              JOIN players p ON p.id = m.player_id
+             WHERE m.game_id = ?1
+             ORDER BY p.id ASC
+            "#,
+        )?;
+        let member_rows = members_stmt.query_map([game_id], |row| {
+            let id: i64 = row.get(0)?;
+            Ok(MemberInfo {
+                id,
+                username: row.get(1)?,
+                role: row.get(2)?,
+                is_host: id == game.host_player_id,
+                status: row.get(3)?,
+            })
+        })?;
+        for member in member_rows {
+            members.push(member?);
+        }
     }
 
     let mut frames_stmt = conn.prepare(
@@ -206,8 +236,8 @@ fn build_meta(
         })
     })?;
     let mut frames = Vec::new();
-    for f in frame_rows {
-        frames.push(f?);
+    for frame in frame_rows {
+        frames.push(frame?);
     }
 
     let title: String =
@@ -221,7 +251,6 @@ fn build_meta(
         role,
         is_host,
         revision: game.revision,
-        last_undo_rev: game.last_undo_rev,
         show_erased_strokes: game.show_erased_strokes,
         share_token: game.share_token.clone(),
         members,
@@ -234,7 +263,7 @@ pub async fn meta(
     headers: HeaderMap,
     Path(game_id): Path<i64>,
 ) -> Result<Json<MetaResp>, ApiError> {
-    let conn = state.lock()?;
+    let conn = state.read()?;
     let player = authenticate(&conn, &headers)?;
     let game = load_game(&conn, game_id)?;
     let role = require_member(&conn, &game, game_id, &player)?;
@@ -244,6 +273,7 @@ pub async fn meta(
         &game,
         role,
         game.host_player_id == player.id,
+        true,
     )?))
 }
 
@@ -251,13 +281,14 @@ pub async fn share_meta(
     State(state): State<AppState>,
     Path(token): Path<String>,
 ) -> Result<Json<MetaResp>, ApiError> {
-    let conn = state.lock()?;
+    let conn = state.read()?;
     let (game_id, game) = load_game_by_share(&conn, &token)?;
     Ok(Json(build_meta(
         &conn,
         game_id,
         &game,
         "spectator".to_string(),
+        false,
         false,
     )?))
 }
@@ -270,24 +301,49 @@ pub struct ActionsQuery {
     client_rev: i64,
 }
 
+fn actions_etag(game_id: i64, game: &GameRow, q: &ActionsQuery) -> String {
+    format!(
+        "\"{}-{}-{}-{}\"",
+        game_id, game.revision, q.after_seq, q.client_rev
+    )
+}
+
 fn build_actions_response(
     conn: &rusqlite::Connection,
     game_id: i64,
     game: &GameRow,
     q: &ActionsQuery,
+    if_none_match: Option<&str>,
 ) -> Result<Response, ApiError> {
-    let (truncate_to, start_seq) = if q.client_rev < game.last_undo_rev {
-        let last_finished: Option<i64> = conn
-            .query_row(
-                "SELECT end_seq FROM frames WHERE game_id = ?1 AND is_open = 0 ORDER BY frame_index DESC LIMIT 1",
-                [game_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let cut = last_finished.map(|e| e + 1).unwrap_or(0);
-        (cut as u32, cut)
-    } else {
-        (MAX_U32, q.after_seq.max(0))
+    let etag = actions_etag(game_id, game, q);
+    if if_none_match.map(|value| value.trim() == etag).unwrap_or(false) {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, etag)
+            .body(Body::empty())
+            .map_err(|e| ApiError::internal(e.to_string()));
+    }
+
+    let recorded_min: Option<i64> = conn.query_row(
+        "SELECT MIN(truncate_seq) FROM truncations WHERE game_id = ?1 AND revision > ?2",
+        rusqlite::params![game_id, q.client_rev],
+        |row| row.get::<_, Option<i64>>(0),
+    )?;
+    let min_truncation = recorded_min.or_else(|| {
+        if q.client_rev < game.truncation_floor_rev && game.truncation_floor_seq >= 0 {
+            Some(game.truncation_floor_seq)
+        } else {
+            None
+        }
+    });
+
+    let (truncate_to, start_seq) = match min_truncation {
+        Some(min_seq) => {
+            let cut = u32::try_from(min_seq.max(0))
+                .map_err(|_| ApiError::internal("Action truncation out of range"))?;
+            (cut, min_seq)
+        }
+        None => (MAX_U32, q.after_seq.max(0)),
     };
 
     let mut stmt = conn.prepare(
@@ -305,13 +361,20 @@ fn build_actions_response(
         records.push(row?);
     }
 
-    let body = build_actions_stream(game.revision, truncate_to, &records);
-    let resp = Response::builder()
+    let body = build_actions_stream(game.revision, truncate_to, &records)?;
+    Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::ETAG, etag)
+        .header(header::CACHE_CONTROL, "no-cache")
         .body(Body::from(body))
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(resp)
+        .map_err(|e| ApiError::internal(e.to_string()))
+}
+
+fn if_none_match(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
 }
 
 pub async fn get_actions(
@@ -320,21 +383,22 @@ pub async fn get_actions(
     Path(game_id): Path<i64>,
     Query(q): Query<ActionsQuery>,
 ) -> Result<Response, ApiError> {
-    let conn = state.lock()?;
+    let conn = state.read()?;
     let player = authenticate(&conn, &headers)?;
     let game = load_game(&conn, game_id)?;
     require_member(&conn, &game, game_id, &player)?;
-    build_actions_response(&conn, game_id, &game, &q)
+    build_actions_response(&conn, game_id, &game, &q, if_none_match(&headers))
 }
 
 pub async fn share_actions(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(token): Path<String>,
     Query(q): Query<ActionsQuery>,
 ) -> Result<Response, ApiError> {
-    let conn = state.lock()?;
+    let conn = state.read()?;
     let (game_id, game) = load_game_by_share(&conn, &token)?;
-    build_actions_response(&conn, game_id, &game, &q)
+    build_actions_response(&conn, game_id, &game, &q, if_none_match(&headers))
 }
 
 pub async fn start_frame(
@@ -391,7 +455,8 @@ pub async fn start_frame(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
-    state.notify_game(game_id);
+    drop(conn);
+    state.notify_game(game_id, new_rev);
 
     Ok((
         StatusCode::CREATED,
@@ -404,21 +469,102 @@ pub async fn start_frame(
         .into_response())
 }
 
+fn record_truncation(
+    tx: &rusqlite::Transaction<'_>,
+    game_id: i64,
+    revision: i64,
+    truncate_seq: i64,
+) -> Result<(), ApiError> {
+    tx.execute(
+        "INSERT INTO truncations (game_id, revision, truncate_seq) VALUES (?1, ?2, ?3)",
+        rusqlite::params![game_id, revision, truncate_seq],
+    )?;
+    let count: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM truncations WHERE game_id = ?1",
+        [game_id],
+        |r| r.get(0),
+    )?;
+    if count > 1000 {
+        let excess = count - 1000;
+        let mut stmt = tx.prepare(
+            "SELECT revision, truncate_seq FROM truncations
+              WHERE game_id = ?1 ORDER BY revision ASC LIMIT ?2",
+        )?;
+        let rows: Vec<(i64, i64)> = stmt
+            .query_map(rusqlite::params![game_id, excess], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut min_seq = i64::MAX;
+        let mut max_rev = 0;
+        for (revision, seq) in rows {
+            tx.execute(
+                "DELETE FROM truncations WHERE game_id = ?1 AND revision = ?2",
+                rusqlite::params![game_id, revision],
+            )?;
+            min_seq = min_seq.min(seq);
+            max_rev = max_rev.max(revision);
+        }
+        if min_seq != i64::MAX {
+            tx.execute(
+                "UPDATE games
+                    SET truncation_floor_seq = CASE
+                            WHEN truncation_floor_seq < 0 THEN ?1
+                            ELSE MIN(truncation_floor_seq, ?1)
+                        END,
+                        truncation_floor_rev = MAX(truncation_floor_rev, ?2)
+                  WHERE id = ?3",
+                rusqlite::params![min_seq, max_rev, game_id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn perform_undo(
     tx: &rusqlite::Transaction<'_>,
     game_id: i64,
     frame: &OpenFrame,
     prev_end: i64,
     base_revision: i64,
-) -> Result<(i64, bool), ApiError> {
-    tx.execute(
-        "DELETE FROM actions WHERE game_id = ?1 AND seq = ?2",
-        rusqlite::params![game_id, frame.end_seq],
-    )?;
-    let new_end = frame.end_seq - 1;
+) -> Result<UndoResult, ApiError> {
+    let group_id: Option<i64> = tx
+        .query_row(
+            "SELECT group_id FROM actions WHERE game_id = ?1 AND seq = ?2",
+            rusqlite::params![game_id, frame.end_seq],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+
+    let (deleted_from_seq, deleted_count, new_end) = if let Some(group_id) = group_id {
+        let min_seq: i64 = tx.query_row(
+            "SELECT MIN(seq) FROM actions WHERE game_id = ?1 AND group_id = ?2 AND seq > ?3",
+            rusqlite::params![game_id, group_id, prev_end],
+            |row| row.get(0),
+        )?;
+        let count: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM actions WHERE game_id = ?1 AND group_id = ?2 AND seq > ?3",
+            rusqlite::params![game_id, group_id, prev_end],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "DELETE FROM actions WHERE game_id = ?1 AND group_id = ?2 AND seq > ?3",
+            rusqlite::params![game_id, group_id, prev_end],
+        )?;
+        (min_seq, count.max(1), min_seq - 1)
+    } else {
+        tx.execute(
+            "DELETE FROM actions WHERE game_id = ?1 AND seq = ?2",
+            rusqlite::params![game_id, frame.end_seq],
+        )?;
+        (frame.end_seq, 1, frame.end_seq - 1)
+    };
+
     let now = now_ts();
     let new_rev = base_revision + 1;
-    let frame_deleted = new_end == prev_end;
+    let frame_deleted = new_end <= prev_end;
     if frame_deleted {
         tx.execute(
             "DELETE FROM frames WHERE game_id = ?1 AND frame_index = ?2",
@@ -430,11 +576,31 @@ fn perform_undo(
             rusqlite::params![new_end, now, game_id, frame.frame_index],
         )?;
     }
+    record_truncation(tx, game_id, new_rev, deleted_from_seq)?;
     tx.execute(
-        "UPDATE games SET revision = ?1, last_undo_rev = ?1 WHERE id = ?2",
+        "UPDATE games SET revision = ?1 WHERE id = ?2",
         rusqlite::params![new_rev, game_id],
     )?;
-    Ok((new_rev, frame_deleted))
+    Ok(UndoResult {
+        new_rev,
+        frame_deleted,
+        deleted_from_seq,
+        deleted_count,
+        end_seq: new_end,
+    })
+}
+
+fn idempotency_key(headers: &HeaderMap, scope: &str, game_id: i64) -> Option<String> {
+    headers
+        .get("Idempotency-Key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|key| !key.is_empty() && key.len() <= 128)
+        .map(|key| format!("{scope}:{game_id}:{key}"))
+}
+
+fn json_response(status: StatusCode, body: Value) -> Response {
+    (status, Json(body)).into_response()
 }
 
 pub async fn post_action(
@@ -443,6 +609,15 @@ pub async fn post_action(
     Path(game_id): Path<i64>,
     body: axum::body::Bytes,
 ) -> Result<Response, ApiError> {
+    let mut conn = state.lock()?;
+    let player = authenticate(&conn, &headers)?;
+    let idem_key = idempotency_key(&headers, "action", game_id);
+    if let Some(key) = &idem_key {
+        if let Some((status, body)) = state.idempotent_response(key) {
+            return Ok(json_response(status, body));
+        }
+    }
+
     if body.is_empty() {
         return Err(ApiError::bad_request(
             "empty_action",
@@ -453,8 +628,6 @@ pub async fn post_action(
     let payload = &body[1..];
     validate_payload(kind, payload)?;
 
-    let mut conn = state.lock()?;
-    let player = authenticate(&conn, &headers)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let game = load_game(&tx, game_id)?;
     require_painter(&tx, game_id, &player)?;
@@ -472,20 +645,44 @@ pub async fn post_action(
     if kind == 1 {
         let target_seq = read_u32_le(payload) as i64;
         if target_seq == open.end_seq && target_seq > prev_end {
-            let (new_rev, frame_deleted) =
-                perform_undo(&tx, game_id, &open, prev_end, game.revision)?;
+            let undone = perform_undo(&tx, game_id, &open, prev_end, game.revision)?;
             tx.commit()?;
-            state.notify_game(game_id);
-            return Ok((
-                StatusCode::OK,
-                Json(json!({
-                    "action": "popped",
-                    "seq": target_seq,
-                    "revision": new_rev,
-                    "frame_deleted": frame_deleted
-                })),
+            drop(conn);
+            state.notify_game(game_id, undone.new_rev);
+            let response = json!({
+                "action": "popped",
+                "seq": target_seq,
+                "revision": undone.new_rev,
+                "frame_deleted": undone.frame_deleted,
+                "deleted_from_seq": undone.deleted_from_seq,
+                "deleted_count": undone.deleted_count,
+            });
+            if let Some(key) = idem_key {
+                state.store_idempotent_response(key, StatusCode::OK, response.clone());
+            }
+            return Ok(json_response(StatusCode::OK, response));
+        }
+        let target_kind: Option<i64> = tx
+            .query_row(
+                "SELECT kind FROM actions WHERE game_id = ?1 AND seq = ?2",
+                rusqlite::params![game_id, target_seq],
+                |row| row.get(0),
             )
-                .into_response());
+            .optional()?;
+        match target_kind {
+            Some(0 | 2) => {}
+            Some(_) => {
+                return Err(ApiError::bad_request(
+                    "invalid_erase",
+                    "Erase target must be a stroke",
+                ))
+            }
+            None => {
+                return Err(ApiError::bad_request(
+                    "invalid_erase",
+                    "Erase target does not exist",
+                ))
+            }
         }
     }
 
@@ -497,7 +694,7 @@ pub async fn post_action(
     let new_seq = max_seq + 1;
     let now = now_ts();
     tx.execute(
-        "INSERT INTO actions (game_id, seq, player_id, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO actions (game_id, seq, player_id, kind, payload, group_id) VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
         rusqlite::params![game_id, new_seq, player.id, kind as i64, payload],
     )?;
     tx.execute(
@@ -510,16 +707,162 @@ pub async fn post_action(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
-    state.notify_game(game_id);
+    drop(conn);
+    state.notify_game(game_id, new_rev);
 
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({
-            "seq": new_seq,
-            "revision": new_rev
-        })),
-    )
-        .into_response())
+    let response = json!({
+        "seq": new_seq,
+        "revision": new_rev
+    });
+    if let Some(key) = idem_key {
+        state.store_idempotent_response(key, StatusCode::CREATED, response.clone());
+    }
+    Ok(json_response(StatusCode::CREATED, response))
+}
+
+pub async fn post_actions_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(game_id): Path<i64>,
+    body: axum::body::Bytes,
+) -> Result<Response, ApiError> {
+    let mut conn = state.lock()?;
+    let player = authenticate(&conn, &headers)?;
+    let idem_key = idempotency_key(&headers, "batch", game_id);
+    if let Some(key) = &idem_key {
+        if let Some((status, body)) = state.idempotent_response(key) {
+            return Ok(json_response(status, body));
+        }
+    }
+
+    if body.len() < 2 {
+        return Err(ApiError::bad_request(
+            "invalid_batch",
+            "Batch body is missing item count",
+        ));
+    }
+    let count = u16::from_le_bytes([body[0], body[1]]) as usize;
+    if count == 0 || count > 500 {
+        return Err(ApiError::bad_request(
+            "invalid_batch",
+            "Batch item count must be between 1 and 500",
+        ));
+    }
+    let mut off = 2;
+    let mut items: Vec<(u8, Vec<u8>)> = Vec::with_capacity(count);
+    for _ in 0..count {
+        if off + 5 > body.len() {
+            return Err(ApiError::bad_request(
+                "invalid_batch",
+                "Batch item header is truncated",
+            ));
+        }
+        let kind = body[off];
+        let len = u32::from_le_bytes([
+            body[off + 1],
+            body[off + 2],
+            body[off + 3],
+            body[off + 4],
+        ]) as usize;
+        off += 5;
+        if off + len > body.len() {
+            return Err(ApiError::bad_request(
+                "invalid_batch",
+                "Batch item payload is truncated",
+            ));
+        }
+        let payload = body[off..off + len].to_vec();
+        off += len;
+        validate_payload(kind, &payload)?;
+        items.push((kind, payload));
+    }
+    if off != body.len() {
+        return Err(ApiError::bad_request(
+            "invalid_batch",
+            "Batch body has trailing data",
+        ));
+    }
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let game = load_game(&tx, game_id)?;
+    require_painter(&tx, game_id, &player)?;
+    let open = get_open_frame(&tx, game_id)?
+        .ok_or_else(|| ApiError::conflict("no_open_frame", "No frame is currently open"))?;
+    if open.author_id != player.id {
+        return Err(ApiError::conflict(
+            "frame_locked",
+            "Another player owns the open frame",
+        ));
+    }
+
+    for (kind, payload) in &items {
+        if *kind == 1 {
+            let target_seq = read_u32_le(payload) as i64;
+            let target_kind: Option<i64> = tx
+                .query_row(
+                    "SELECT kind FROM actions WHERE game_id = ?1 AND seq = ?2",
+                    rusqlite::params![game_id, target_seq],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match target_kind {
+                Some(0 | 2) => {}
+                Some(_) => {
+                    return Err(ApiError::bad_request(
+                        "invalid_erase",
+                        "Erase target must be a stroke",
+                    ))
+                }
+                None => {
+                    return Err(ApiError::bad_request(
+                        "invalid_erase",
+                        "Erase target does not exist",
+                    ))
+                }
+            }
+        }
+    }
+
+    let max_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), -1) FROM actions WHERE game_id = ?1",
+        [game_id],
+        |r| r.get(0),
+    )?;
+    let first_seq = max_seq + 1;
+    let mut seqs = Vec::with_capacity(items.len());
+    let now = now_ts();
+    for (index, (kind, payload)) in items.iter().enumerate() {
+        let seq = first_seq + index as i64;
+        tx.execute(
+            "INSERT INTO actions (game_id, seq, player_id, kind, payload, group_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![game_id, seq, player.id, *kind as i64, payload, first_seq],
+        )?;
+        seqs.push(seq);
+    }
+    let last_seq = first_seq + items.len() as i64 - 1;
+    tx.execute(
+        "UPDATE frames SET end_seq = ?1, updated_at = ?2 WHERE game_id = ?3 AND frame_index = ?4",
+        rusqlite::params![last_seq, now, game_id, open.frame_index],
+    )?;
+    let new_rev = game.revision + 1;
+    tx.execute(
+        "UPDATE games SET revision = ?1 WHERE id = ?2",
+        rusqlite::params![new_rev, game_id],
+    )?;
+    tx.commit()?;
+    drop(conn);
+    state.notify_game(game_id, new_rev);
+
+    let response = json!({
+        "seqs": seqs,
+        "first_seq": first_seq,
+        "last_seq": last_seq,
+        "revision": new_rev
+    });
+    if let Some(key) = idem_key {
+        state.store_idempotent_response(key, StatusCode::CREATED, response.clone());
+    }
+    Ok(json_response(StatusCode::CREATED, response))
 }
 
 pub async fn undo(
@@ -548,13 +891,17 @@ pub async fn undo(
             "Cannot undo past the start of the current frame",
         ));
     }
-    let (new_rev, frame_deleted) = perform_undo(&tx, game_id, &open, prev_end, game.revision)?;
+    let undone = perform_undo(&tx, game_id, &open, prev_end, game.revision)?;
     tx.commit()?;
-    state.notify_game(game_id);
+    drop(conn);
+    state.notify_game(game_id, undone.new_rev);
 
     Ok(Json(json!({
-        "revision": new_rev,
-        "frame_deleted": frame_deleted
+        "revision": undone.new_rev,
+        "frame_deleted": undone.frame_deleted,
+        "deleted_from_seq": undone.deleted_from_seq,
+        "deleted_count": undone.deleted_count,
+        "end_seq": undone.end_seq
     })))
 }
 
@@ -605,8 +952,10 @@ pub async fn finish_frame(
             rusqlite::params![new_rev, game_id],
         )?;
         tx.commit()?;
-        state.notify_game(game_id);
+        drop(conn);
+        state.notify_game(game_id, new_rev);
         return Ok(Json(json!({
+            "frame_index": open.frame_index,
             "finished": false,
             "frame_deleted": true,
             "revision": new_rev
@@ -632,8 +981,10 @@ pub async fn finish_frame(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
-    state.notify_game(game_id);
+    drop(conn);
+    state.notify_game(game_id, new_rev);
     Ok(Json(json!({
+        "frame_index": open.frame_index,
         "finished": true,
         "frame_deleted": false,
         "revision": new_rev
@@ -650,6 +1001,13 @@ pub async fn reopen_frame(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let game = load_game(&tx, game_id)?;
     require_member(&tx, &game, game_id, &player)?;
+    if !player.is_root {
+        if require_painter(&tx, game_id, &player).is_err() {
+            return Err(ApiError::forbidden(
+                "Switch your role to painter before reopening this drawing",
+            ));
+        }
+    }
 
     let latest: Option<(i64, i64, i64)> = tx
         .query_row(
@@ -687,11 +1045,12 @@ pub async fn reopen_frame(
         )?;
     }
     tx.execute(
-        "UPDATE games SET revision = ?1, last_undo_rev = ?1 WHERE id = ?2",
+        "UPDATE games SET revision = ?1 WHERE id = ?2",
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
-    state.notify_game(game_id);
+    drop(conn);
+    state.notify_game(game_id, new_rev);
     Ok(Json(json!({
         "frame_index": frame_index,
         "revision": new_rev
@@ -731,6 +1090,26 @@ pub async fn force_finish(
         }
     }
     let new_rev = game.revision + 1;
+    let prev_end = previous_frame_end(&tx, game_id, open.frame_index)?;
+    if open.end_seq == prev_end {
+        tx.execute(
+            "DELETE FROM frames WHERE game_id = ?1 AND frame_index = ?2",
+            rusqlite::params![game_id, open.frame_index],
+        )?;
+        tx.execute(
+            "UPDATE games SET revision = ?1 WHERE id = ?2",
+            rusqlite::params![new_rev, game_id],
+        )?;
+        tx.commit()?;
+        drop(conn);
+        state.notify_game(game_id, new_rev);
+        return Ok(Json(json!({
+            "frame_index": open.frame_index,
+            "frame_deleted": true,
+            "finished": false,
+            "revision": new_rev
+        })));
+    }
     if let Some(req) = cam {
         tx.execute(
             "UPDATE frames SET is_open = 0, cam_x = ?1, cam_y = ?2, cam_zoom = ?3, cam_w = ?4, cam_h = ?5, updated_at = ?6 WHERE game_id = ?7 AND frame_index = ?8",
@@ -756,9 +1135,12 @@ pub async fn force_finish(
         rusqlite::params![new_rev, game_id],
     )?;
     tx.commit()?;
-    state.notify_game(game_id);
+    drop(conn);
+    state.notify_game(game_id, new_rev);
     Ok(Json(json!({
         "frame_index": open.frame_index,
+        "finished": true,
+        "frame_deleted": false,
         "revision": new_rev
     })))
 }

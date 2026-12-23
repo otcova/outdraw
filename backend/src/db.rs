@@ -1,38 +1,33 @@
-use rusqlite::Connection;
+use std::path::Path;
 
-pub fn open(path: &str) -> Result<Connection, rusqlite::Error> {
-    let conn = Connection::open(path)?;
-    init(&conn)?;
-    Ok(conn)
-}
+use rusqlite::{Connection, OpenFlags};
 
-pub fn init(conn: &Connection) -> Result<(), rusqlite::Error> {
-    conn.execute_batch(
-        r#"
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-PRAGMA busy_timeout = 5000;
+pub const LATEST_SCHEMA_VERSION: i64 = 1;
 
-CREATE TABLE IF NOT EXISTS players (
+/// Schema v1 is the clean pre-launch baseline. Future releases add entries to
+/// `MIGRATIONS` and bump `LATEST_SCHEMA_VERSION`.
+const SCHEMA_V1: &str = r#"
+CREATE TABLE players (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-    username           TEXT NOT NULL UNIQUE,
-    secret_token       TEXT NOT NULL UNIQUE,
-    is_root            INTEGER NOT NULL DEFAULT 0,
+    username           TEXT NOT NULL UNIQUE CHECK (length(username) BETWEEN 1 AND 64),
+    token_hash         TEXT NOT NULL UNIQUE,
+    is_root            INTEGER NOT NULL DEFAULT 0 CHECK (is_root IN (0, 1)),
     created_by_game_id INTEGER REFERENCES games(id) ON DELETE SET NULL
 );
 
-CREATE TABLE IF NOT EXISTS games (
+CREATE TABLE games (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    title          TEXT NOT NULL,
+    title          TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 100),
     host_player_id INTEGER NOT NULL REFERENCES players(id),
     revision       INTEGER NOT NULL DEFAULT 0,
-    last_undo_rev  INTEGER NOT NULL DEFAULT 0,
-    show_erased_strokes INTEGER NOT NULL DEFAULT 0,
-    share_token    TEXT UNIQUE,
-    created_at     INTEGER NOT NULL
+    show_erased_strokes INTEGER NOT NULL DEFAULT 0 CHECK (show_erased_strokes IN (0, 1)),
+    share_token    TEXT NOT NULL UNIQUE,
+    created_at     INTEGER NOT NULL,
+    truncation_floor_rev INTEGER NOT NULL DEFAULT 0,
+    truncation_floor_seq INTEGER NOT NULL DEFAULT -1
 );
 
-CREATE TABLE IF NOT EXISTS game_memberships (
+CREATE TABLE game_memberships (
     game_id   INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
     player_id INTEGER NOT NULL REFERENCES players(id) ON DELETE CASCADE,
     role      TEXT NOT NULL CHECK (role IN ('painter', 'spectator')),
@@ -40,7 +35,7 @@ CREATE TABLE IF NOT EXISTS game_memberships (
     PRIMARY KEY (game_id, player_id)
 );
 
-CREATE TABLE IF NOT EXISTS frames (
+CREATE TABLE frames (
     game_id     INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
     frame_index INTEGER NOT NULL,
     author_id   INTEGER NOT NULL REFERENCES players(id),
@@ -48,7 +43,7 @@ CREATE TABLE IF NOT EXISTS frames (
     is_open     INTEGER NOT NULL CHECK (is_open IN (0, 1)),
     cam_x       REAL NOT NULL DEFAULT 0.0,
     cam_y       REAL NOT NULL DEFAULT 0.0,
-    cam_zoom    REAL NOT NULL DEFAULT 1.0,
+    cam_zoom    REAL NOT NULL DEFAULT 1.0 CHECK (cam_zoom > 0),
     cam_w       REAL NOT NULL DEFAULT 0.0,
     cam_h       REAL NOT NULL DEFAULT 0.0,
     started_at  INTEGER NOT NULL DEFAULT 0,
@@ -56,120 +51,129 @@ CREATE TABLE IF NOT EXISTS frames (
     PRIMARY KEY (game_id, frame_index)
 );
 
-CREATE TABLE IF NOT EXISTS actions (
+CREATE TABLE actions (
     game_id   INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
     seq       INTEGER NOT NULL,
     player_id INTEGER NOT NULL REFERENCES players(id),
-    kind      INTEGER NOT NULL CHECK (kind IN (0, 1)),
+    kind      INTEGER NOT NULL CHECK (kind IN (0, 1, 2)),
     payload   BLOB NOT NULL,
+    group_id  INTEGER,
     PRIMARY KEY (game_id, seq)
 ) WITHOUT ROWID;
-"#,
-    )?;
 
-    // Migration for databases created before frames tracked their start time.
-    let has_started_at: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('frames') WHERE name = 'started_at'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_started_at == 0 {
-        conn.execute(
-            "ALTER TABLE frames ADD COLUMN started_at INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-        conn.execute(
-            "UPDATE frames SET started_at = updated_at WHERE started_at = 0",
-            [],
-        )?;
+CREATE TABLE truncations (
+    game_id      INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+    revision     INTEGER NOT NULL,
+    truncate_seq INTEGER NOT NULL,
+    PRIMARY KEY (game_id, revision)
+);
+
+CREATE INDEX idx_memberships_player_status ON game_memberships(player_id, status);
+CREATE INDEX idx_frames_game_open ON frames(game_id, is_open, frame_index);
+CREATE INDEX idx_games_host ON games(host_player_id);
+CREATE INDEX idx_actions_game_group ON actions(game_id, group_id);
+"#;
+
+/// Future migrations are appended here as `(target_version, sql)` entries.
+const MIGRATIONS: &[(i64, &str)] = &[];
+
+pub fn open(path: &str) -> Result<Connection, String> {
+    open_with_backup(path, None)
+}
+
+/// Opens the database, creating the clean v1 baseline if needed. If a future
+/// migration is required for an existing database, a pre-migration backup is
+/// created first.
+pub fn open_with_backup(path: &str, backup_dir: Option<&Path>) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| format!("open database {path}: {e}"))?;
+    configure(&conn)?;
+
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| format!("read schema version: {e}"))?;
+
+    if version > LATEST_SCHEMA_VERSION {
+        return Err(format!(
+            "database schema version {version} is newer than this server supports ({LATEST_SCHEMA_VERSION})"
+        ));
     }
 
-    // Migration for databases created before animation settings existed.
-    let has_show_erased: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('games') WHERE name = 'show_erased_strokes'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_show_erased == 0 {
-        conn.execute(
-            "ALTER TABLE games ADD COLUMN show_erased_strokes INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-
-    // Migration for databases created before invitations required acceptance.
-    let has_status: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('game_memberships') WHERE name = 'status'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_status == 0 {
-        conn.execute(
-            "ALTER TABLE game_memberships ADD COLUMN status TEXT NOT NULL DEFAULT 'accepted'",
-            [],
-        )?;
-    }
-
-    // Migration for tracking players created directly by a game invite.
-    let has_created_by_game: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('players') WHERE name = 'created_by_game_id'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_created_by_game == 0 {
-        conn.execute(
-            "ALTER TABLE players ADD COLUMN created_by_game_id INTEGER REFERENCES games(id) ON DELETE SET NULL",
-            [],
-        )?;
-    }
-
-    // Migration for shareable spectator links.
-    let has_share_token: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('games') WHERE name = 'share_token'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_share_token == 0 {
-        conn.execute("ALTER TABLE games ADD COLUMN share_token TEXT", [])?;
-    }
-    let missing_shares: Vec<i64> = {
-        let mut stmt =
-            conn.prepare("SELECT id FROM games WHERE share_token IS NULL OR share_token = ''")?;
-        let rows = stmt.query_map([], |r| r.get(0))?;
-        let mut ids = Vec::new();
-        for r in rows {
-            ids.push(r?);
+    if version == 0 {
+        let table_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("inspect database schema: {e}"))?;
+        if table_count > 0 {
+            return Err(
+                "database has an unversioned legacy schema; delete it and start with the clean v1 schema"
+                    .to_string(),
+            );
         }
-        ids
-    };
-    for game_id in missing_shares {
-        conn.execute(
-            "UPDATE games SET share_token = ?1 WHERE id = ?2",
-            rusqlite::params![crate::auth::generate_token(), game_id],
-        )?;
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {SCHEMA_V1} PRAGMA user_version = {LATEST_SCHEMA_VERSION}; COMMIT;"
+        ))
+        .map_err(|e| format!("initialize schema: {e}"))?;
+        return Ok(conn);
     }
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_games_share_token ON games(share_token)",
-        [],
-    )?;
 
-    // Migration for the exact camera crop saved with each finished drawing.
-    let has_cam_w: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('frames') WHERE name = 'cam_w'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_cam_w == 0 {
-        conn.execute(
-            "ALTER TABLE frames ADD COLUMN cam_w REAL NOT NULL DEFAULT 0.0",
-            [],
-        )?;
-        conn.execute(
-            "ALTER TABLE frames ADD COLUMN cam_h REAL NOT NULL DEFAULT 0.0",
-            [],
-        )?;
+    if version < LATEST_SCHEMA_VERSION {
+        let db_path = Path::new(path);
+        let backup_target = backup_dir
+            .map(Path::to_path_buf)
+            .or_else(|| db_path.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| Path::new(".").to_path_buf());
+        crate::backup::create_pre_migration_backup(db_path, &backup_target)?;
+        apply_migrations(&conn, version)?;
+    }
+
+    Ok(conn)
+}
+
+fn apply_migrations(conn: &Connection, mut current: i64) -> Result<(), String> {
+    for (target, sql) in MIGRATIONS {
+        if *target <= current {
+            continue;
+        }
+        conn.execute_batch(&format!(
+            "BEGIN IMMEDIATE; {sql} PRAGMA user_version = {target}; COMMIT;"
+        ))
+        .map_err(|e| format!("migrate schema {current} -> {target}: {e}"))?;
+        current = *target;
+    }
+    if current != LATEST_SCHEMA_VERSION {
+        return Err(format!(
+            "no migration path from schema version {current} to {LATEST_SCHEMA_VERSION}"
+        ));
     }
     Ok(())
+}
+
+fn configure(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(|e| format!("configure database: {e}"))
+}
+
+pub fn open_read_only(path: &str) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("open read-only database {path}: {e}"))?;
+    conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )
+    .map_err(|e| format!("configure read-only database: {e}"))?;
+    Ok(conn)
 }
 
 pub fn now_ts() -> i64 {
