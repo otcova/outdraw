@@ -6,7 +6,7 @@ export default defineConfig({
       index: './src/main.ts',
     },
     define: {
-      __API_URL__: JSON.stringify(process.env.PUBLIC_API_URL || 'http://localhost:8080'),
+      __API_URL__: JSON.stringify(process.env.PUBLIC_API_URL || ''),
     },
   },
   output: {

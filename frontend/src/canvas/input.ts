@@ -49,6 +49,10 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
+function supportsHover(pointerType: string): boolean {
+  return pointerType === 'mouse' || pointerType === 'pen';
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -164,7 +168,7 @@ export class InputController {
   };
 
   private onPointerLeave = (e: PointerEvent) => {
-    if (e.pointerType === 'mouse') this.callbacks.onHoverLeave?.();
+    if (supportsHover(e.pointerType)) this.callbacks.onHoverLeave?.();
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
@@ -189,7 +193,6 @@ export class InputController {
       return;
     }
     const pt = this.getPoint(e);
-    if (e.pointerType === 'mouse') this.callbacks.onHoverLeave?.();
     if (
       e.pointerType === 'touch' &&
       this.mode === 'stroke' &&
@@ -208,6 +211,9 @@ export class InputController {
       this.canvas.setPointerCapture(e.pointerId);
     } catch {
       // ignore
+    }
+    if (supportsHover(e.pointerType)) {
+      this.callbacks.onHover?.(pt.x, pt.y);
     }
 
     if (this.activePointers.size === 1) {
@@ -256,6 +262,8 @@ export class InputController {
 
   private startPan(pointerId: number, sx: number, sy: number): void {
     this.mode = 'pan';
+    this.canvas.classList.add('is-panning');
+    this.callbacks.onHoverLeave?.();
     this.panState = {
       pointerId,
       startSx: sx,
@@ -277,6 +285,8 @@ export class InputController {
     const cam = this.engine.camera;
     const world = this.engine.screenToWorld(midSx, midSy);
     this.mode = 'pinch';
+    this.canvas.classList.add('is-panning');
+    this.callbacks.onHoverLeave?.();
     this.pinchState = {
       ids: [idA, idB],
       startDist: Math.max(1, dist),
@@ -368,7 +378,7 @@ export class InputController {
 
   private onPointerMove = (e: PointerEvent) => {
     if (!this.activePointers.has(e.pointerId)) {
-      if (e.pointerType === 'mouse') {
+      if (supportsHover(e.pointerType)) {
         const pt = this.getPoint(e);
         this.callbacks.onHover?.(pt.x, pt.y);
       }
@@ -381,6 +391,13 @@ export class InputController {
     const events = coalesced.length > 0 ? coalesced : [e];
     for (const ev of events) {
       this.processPointerMove(ev);
+    }
+    if (
+      supportsHover(e.pointerType) &&
+      (this.mode === 'stroke' || this.mode === 'erase')
+    ) {
+      const pt = this.getPoint(e);
+      this.callbacks.onHover?.(pt.x, pt.y);
     }
   };
 
@@ -484,6 +501,14 @@ export class InputController {
     } catch {
       // ignore
     }
+    if (supportsHover(e.pointerType)) {
+      if (isCancel) {
+        this.callbacks.onHoverLeave?.();
+      } else {
+        const screen = this.getPoint(e);
+        this.callbacks.onHover?.(screen.x, screen.y);
+      }
+    }
 
     if (this.mode === 'stroke' && e.pointerId === this.strokePointerId) {
       this.finishStroke(!isCancel);
@@ -505,12 +530,14 @@ export class InputController {
     if (this.mode === 'pan' && this.panState && e.pointerId === this.panState.pointerId) {
       this.panState = null;
       this.mode = 'idle';
+      this.canvas.classList.remove('is-panning');
       return;
     }
     if (this.mode === 'pinch') {
       if (this.activePointers.size < 2) {
         this.pinchState = null;
         this.mode = 'idle';
+        this.canvas.classList.remove('is-panning');
       } else {
         this.startPinch();
       }

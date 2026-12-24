@@ -36,8 +36,8 @@ fn now_epoch() -> i64 {
         .unwrap_or(0)
 }
 
-/// Run the retired 14-day rotation every six hours while keeping a daily latest
-/// snapshot and staggering two older generations.
+/// Run the staggered compressed backup rotation every six hours while keeping a
+/// daily latest snapshot and two older generations.
 pub async fn run_backup_loop(
     db_path: PathBuf,
     backup_dir: PathBuf,
@@ -125,7 +125,7 @@ pub async fn run_maintenance_loop(db_path: PathBuf, cancel: CancellationToken) {
     }
 }
 
-/// Create/rotate the three compressed backup slots.
+/// Create/replace the three compressed backup slots.
 pub fn daily_rotation(
     db_path: &Path,
     backup_dir: &Path,

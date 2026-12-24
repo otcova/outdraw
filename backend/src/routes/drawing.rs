@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::auth::{authenticate, AuthPlayer};
+use crate::auth::{authenticate, decode_share_token, encode_token, AuthPlayer};
 use crate::binary::{build_actions_stream, read_u32_le, validate_payload, MAX_U32};
 use crate::db::now_ts;
 use crate::error::ApiError;
@@ -38,9 +38,9 @@ struct UndoResult {
 }
 
 fn load_game(conn: &rusqlite::Connection, game_id: i64) -> Result<GameRow, ApiError> {
-    let row: Option<(i64, i64, i64, String, i64, i64)> = conn
+    let row: Option<(i64, i64, i64, Vec<u8>, i64, i64)> = conn
         .query_row(
-            "SELECT host_player_id, revision, show_erased_strokes, COALESCE(share_token, ''),
+            "SELECT host_player_id, revision, show_erased_strokes, share_token,
                     truncation_floor_rev, truncation_floor_seq
                FROM games WHERE id = ?1",
             [game_id],
@@ -60,7 +60,7 @@ fn load_game(conn: &rusqlite::Connection, game_id: i64) -> Result<GameRow, ApiEr
         host_player_id,
         revision,
         show_erased_strokes,
-        share_token,
+        share_token_bytes,
         truncation_floor_rev,
         truncation_floor_seq,
     ) = row.ok_or_else(|| ApiError::not_found("game_not_found", "Game not found"))?;
@@ -68,7 +68,7 @@ fn load_game(conn: &rusqlite::Connection, game_id: i64) -> Result<GameRow, ApiEr
         host_player_id,
         revision,
         show_erased_strokes: show_erased_strokes != 0,
-        share_token,
+        share_token: encode_token(&share_token_bytes),
         truncation_floor_rev,
         truncation_floor_seq,
     })
@@ -78,10 +78,12 @@ fn load_game_by_share(
     conn: &rusqlite::Connection,
     token: &str,
 ) -> Result<(i64, GameRow), ApiError> {
+    let bytes = decode_share_token(token)
+        .ok_or_else(|| ApiError::not_found("share_not_found", "Share link not found"))?;
     let id: Option<i64> = conn
         .query_row(
             "SELECT id FROM games WHERE share_token = ?1",
-            [token],
+            rusqlite::params![&bytes[..]],
             |r| r.get(0),
         )
         .optional()?;
@@ -593,13 +595,18 @@ fn perform_undo(
     })
 }
 
-fn idempotency_key(headers: &HeaderMap, scope: &str, game_id: i64) -> Option<String> {
+fn idempotency_key(
+    headers: &HeaderMap,
+    scope: &str,
+    game_id: i64,
+    player_id: i64,
+) -> Option<String> {
     headers
         .get("Idempotency-Key")
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|key| !key.is_empty() && key.len() <= 128)
-        .map(|key| format!("{scope}:{game_id}:{key}"))
+        .map(|key| format!("{scope}:{game_id}:{player_id}:{key}"))
 }
 
 fn json_response(status: StatusCode, body: Value) -> Response {
@@ -614,7 +621,7 @@ pub async fn post_action(
 ) -> Result<Response, ApiError> {
     let mut conn = state.lock()?;
     let player = authenticate(&conn, &headers)?;
-    let idem_key = idempotency_key(&headers, "action", game_id);
+    let idem_key = idempotency_key(&headers, "action", game_id, player.id);
     if let Some(key) = &idem_key {
         if let Some((status, body)) = state.idempotent_response(key) {
             return Ok(json_response(status, body));
@@ -731,7 +738,7 @@ pub async fn post_actions_batch(
 ) -> Result<Response, ApiError> {
     let mut conn = state.lock()?;
     let player = authenticate(&conn, &headers)?;
-    let idem_key = idempotency_key(&headers, "batch", game_id);
+    let idem_key = idempotency_key(&headers, "batch", game_id, player.id);
     if let Some(key) = &idem_key {
         if let Some((status, body)) = state.idempotent_response(key) {
             return Ok(json_response(status, body));

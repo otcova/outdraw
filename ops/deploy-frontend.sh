@@ -3,11 +3,15 @@
 # Build the frontend locally and publish a clean single-commit snapshot to
 # the gh-pages branch of the origin remote.
 #
-# Override the backend URL if needed:
+# PUBLIC_API_URL is required:
 #   PUBLIC_API_URL=https://example.com ./ops/deploy-frontend.sh
 set -euo pipefail
 
-API_URL="${PUBLIC_API_URL:-http://localhost:8080}"
+if [[ -z "${PUBLIC_API_URL:-}" ]]; then
+    echo "Usage: PUBLIC_API_URL=https://api.example.com $0" >&2
+    exit 2
+fi
+API_URL="${PUBLIC_API_URL}"
 BRANCH="gh-pages"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 

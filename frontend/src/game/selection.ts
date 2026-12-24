@@ -3,7 +3,7 @@ import { strokeIntersectsRect } from '../canvas/hitTest.ts';
 import type { Stroke } from '../types.ts';
 
 export interface SelectionTransform {
-  kind: 'move' | 'scale' | 'rotate';
+  kind: 'move' | 'scale' | 'turn';
   center: { x: number; y: number };
   deltaX: number;
   deltaY: number;

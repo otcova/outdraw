@@ -5,7 +5,7 @@ import type {
   PlayerGameInvitation,
   PlayerListItem,
 } from '../types';
-import { brandMarkup, makeIconButton, makeLabeledButton, setIcon } from './icons';
+import { brandMarkup, makeIconButton, makeLabeledButton } from './icons';
 import { PlayerSettingsModal } from './playerSettings';
 import { eventToBinding, loadShortcuts } from './shortcuts';
 import { confirmDialog } from './confirm';
@@ -15,8 +15,10 @@ import { RealtimeClient } from '../realtime';
 export interface FolderCallbacks {
   onOpenGame(gameId: number): void;
   refreshMe(): Promise<Me>;
-  onSelfTokenRotated(newToken: string): Promise<Me>;
+  onSelfNewToken(newToken: string): Promise<Me>;
   getToken(): string;
+  onLogout(): void;
+  onViewAsPlayer(playerId: number, username: string): void;
 }
 
 function errMsg(err: unknown): string {
@@ -49,6 +51,10 @@ export class FolderView {
   private rootNoticeEl: HTMLDivElement | null = null;
   private rootNotice: { text: string; tone: 'ok' | 'error' | 'info'; link?: string } | null = null;
 
+  private isViewingAs(): boolean {
+    return this.api.isViewingAs();
+  }
+
   constructor(
     root: HTMLElement,
     api: ApiClient,
@@ -80,9 +86,11 @@ export class FolderView {
     if (this.me.is_root) {
       userWrap.appendChild(el('span', 'badge root-badge', 'Root Admin'));
     }
-    const settingsBtn = makeIconButton('settings', 'Player settings', 16, 'icon-btn');
-    settingsBtn.addEventListener('click', () => this.openSelfPlayerSettings());
-    userWrap.appendChild(settingsBtn);
+    if (!this.isViewingAs()) {
+      const settingsBtn = makeIconButton('settings', 'Player settings', 16, 'icon-btn');
+      settingsBtn.addEventListener('click', () => this.openSelfPlayerSettings());
+      userWrap.appendChild(settingsBtn);
+    }
     header.appendChild(userWrap);
     page.appendChild(header);
 
@@ -101,15 +109,17 @@ export class FolderView {
     const gamesSec = el('section', 'folder-section');
     const gamesHead = el('div', 'folder-section-head');
     gamesHead.appendChild(el('h2', 'folder-section-title', 'Your Games'));
-    const newGameBtn = makeLabeledButton(
-      'plus',
-      'New Game',
-      'Start a new game',
-      18,
-      'tool-btn labeled primary',
-    );
-    newGameBtn.addEventListener('click', () => this.openNewGameModal());
-    gamesHead.appendChild(newGameBtn);
+    if (!this.isViewingAs()) {
+      const newGameBtn = makeLabeledButton(
+        'plus',
+        'New Game',
+        'Start a new game',
+        18,
+        'tool-btn labeled primary',
+      );
+      newGameBtn.addEventListener('click', () => this.openNewGameModal());
+      gamesHead.appendChild(newGameBtn);
+    }
     gamesSec.appendChild(gamesHead);
     this.gamesListEl = el('div', 'games-list');
     gamesSec.appendChild(this.gamesListEl);
@@ -118,7 +128,7 @@ export class FolderView {
     this.renderGames();
 
     // Root panel.
-    if (this.me.is_root) {
+    if (this.me.is_root && !this.isViewingAs()) {
       this.buildRootPanel(main);
       void this.loadRootData();
     }
@@ -134,14 +144,18 @@ export class FolderView {
         this.updateHeader();
         if (this.me.is_root) await this.loadRootData();
       },
-      onSelfTokenRotated: async (newToken) => {
-        this.me = await this.callbacks.onSelfTokenRotated(newToken);
+      onSelfNewToken: async (newToken) => {
+        this.me = await this.callbacks.onSelfNewToken(newToken);
         this.restartRealtime();
         this.updateHeader();
         if (this.me.is_root) await this.loadRootData();
       },
       onPlayerDataChanged: async () => {
         await this.loadRootData();
+      },
+      onLogout: () => this.callbacks.onLogout(),
+      onViewAs: (target) => {
+        this.callbacks.onViewAsPlayer(target.id, target.username);
       },
     });
     window.addEventListener('keydown', this.onKeyDown);
@@ -196,7 +210,7 @@ export class FolderView {
       this.updateHeader();
       this.renderInvitations();
       this.renderGames();
-      if (this.me.is_root) await this.loadRootData();
+      if (this.me.is_root && !this.isViewingAs()) await this.loadRootData();
     } catch {
       // A transient notification failure should not disturb the folder view.
     }
@@ -215,6 +229,7 @@ export class FolderView {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if (this.playerSettingsModal?.isOpen()) return;
+    if (this.isViewingAs()) return;
     if (e.key === 'Escape') {
       if (this.newGameOverlay.style.display !== 'none') this.closeNewGameModal();
       return;
@@ -326,6 +341,7 @@ export class FolderView {
     meta.appendChild(el('span', `badge role-${invitation.role}`, invitation.role));
     info.appendChild(meta);
     card.appendChild(info);
+    if (this.isViewingAs()) return card;
 
     const actions = el('div', 'row invitation-actions');
     const acceptBtn = makeIconButton(
@@ -502,31 +518,24 @@ export class FolderView {
     this.rootNoticeEl.appendChild(el('span', '', this.rootNotice.text));
     if (this.rootNotice.link) {
       const link = this.rootNotice.link;
-      const input = el('input', 'text-input link-input');
-      input.type = 'text';
-      input.readOnly = true;
-      input.value = link;
-      bindTextInputEscape(input);
-      const copyBtn = makeIconButton(
+      const copyBtn = makeLabeledButton(
         'copy',
-        'Copy secret link',
+        'Copy sign-in link',
+        'Copy sign-in link',
         16,
-        'tool-btn icon-only small',
+        'tool-btn labeled primary',
       );
+      copyBtn.type = 'button';
       copyBtn.addEventListener('click', async () => {
         const ok = await copyText(link);
-        if (ok) {
-          setIcon(copyBtn, 'check', 16);
-          copyBtn.title = 'Copied';
-          window.setTimeout(() => {
-            if (copyBtn.isConnected) {
-              setIcon(copyBtn, 'copy', 16);
-              copyBtn.title = 'Copy secret link';
-            }
-          }, 1500);
+        if (!ok) {
+          this.rootNotice = {
+            text: 'Copy failed. Check clipboard permissions and try again.',
+            tone: 'error',
+          };
+          this.renderRootNotice();
         }
       });
-      this.rootNoticeEl.appendChild(input);
       this.rootNoticeEl.appendChild(copyBtn);
     }
   }
@@ -633,7 +642,7 @@ export class FolderView {
       const created = await this.api.createPlayer(username, isRoot);
       input.value = '';
       this.rootNotice = {
-        text: `${created.username} secret link`,
+        text: `${created.username} sign-in link ready`,
         tone: 'ok',
         link: playerUrl(created.secret_token),
       };

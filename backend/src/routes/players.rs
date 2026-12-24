@@ -8,8 +8,8 @@ use serde_json::json;
 use crate::auth::{authenticate, generate_token, hash_token};
 use crate::error::ApiError;
 use crate::models::{
-    validate_username, CreatePlayerReq, CreatePlayerResp, MeResp, PatchPlayerReq, PlayerGame,
-    PlayerGameInvitation, PlayerListItem, RotateTokenResp,
+    validate_username, CreatePlayerReq, CreatePlayerResp, MeResp, NewTokenResp, PatchPlayerReq,
+    PlayerGame, PlayerGameInvitation, PlayerListItem,
 };
 use crate::AppState;
 
@@ -101,7 +101,7 @@ pub async fn create_player(
     let token_hash = hash_token(&token);
     conn.execute(
         "INSERT INTO players (username, token_hash, is_root) VALUES (?1, ?2, ?3)",
-        rusqlite::params![username, token_hash, if req.is_root { 1 } else { 0 }],
+        rusqlite::params![username, &token_hash[..], if req.is_root { 1 } else { 0 }],
     )
     .map_err(|e| match e {
         rusqlite::Error::SqliteFailure(err, _)
@@ -181,11 +181,11 @@ pub async fn list_players(
     Ok(Json(out))
 }
 
-pub async fn rotate_token(
+pub async fn new_token(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<i64>,
-) -> Result<Json<RotateTokenResp>, ApiError> {
+) -> Result<Json<NewTokenResp>, ApiError> {
     let conn = state.lock()?;
     let actor = authenticate(&conn, &headers)?;
     if !actor.is_root && actor.id != id {
@@ -203,12 +203,12 @@ pub async fn rotate_token(
     let token_hash = hash_token(&token);
     conn.execute(
         "UPDATE players SET token_hash = ?1 WHERE id = ?2",
-        rusqlite::params![token_hash, id],
+        rusqlite::params![&token_hash[..], id],
     )?;
     drop(conn);
     state.cancel_sockets_for_player(id);
     state.notify_global("players");
-    Ok(Json(RotateTokenResp {
+    Ok(Json(NewTokenResp {
         id,
         secret_token: token,
     }))

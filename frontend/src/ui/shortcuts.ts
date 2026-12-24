@@ -26,7 +26,7 @@ export interface ShortcutDef {
 export type ShortcutMap = Record<ShortcutAction, string>;
 
 export const SHORTCUT_DEFS: ShortcutDef[] = [
-  { id: 'select', label: 'Select tool', defaultBinding: 'V', hint: 'Select, move, rotate, and scale strokes' },
+  { id: 'select', label: 'Select tool', defaultBinding: 'V', hint: 'Select, move, turn, and scale strokes' },
   { id: 'pen', label: 'Pen', defaultBinding: 'B', hint: 'Switch to the pen' },
   { id: 'eraser', label: 'Eraser', defaultBinding: 'E', hint: 'Switch to the eraser' },
   { id: 'eyedropper', label: 'Eyedropper', defaultBinding: 'I', hint: 'Pick a color from the canvas' },

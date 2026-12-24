@@ -563,7 +563,7 @@ select {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
-  cursor: crosshair;
+  cursor: default;
 }
 .canvas-recenter-btn {
   position: absolute;
@@ -607,11 +607,21 @@ select {
   color: var(--text);
   background: #fff;
 }
+.draw-canvas.brush-cursor {
+  cursor: none;
+}
 .draw-canvas.picker-cursor {
   cursor: copy;
 }
 .draw-canvas.select-cursor {
   cursor: default;
+}
+.draw-canvas.pan-cursor {
+  cursor: grab;
+}
+.draw-canvas.pan-cursor.is-panning,
+.draw-canvas.is-panning {
+  cursor: grabbing;
 }
 .game-top-left {
   position: fixed;
@@ -1786,7 +1796,7 @@ select {
   transition: transform 0.15s ease;
 }
 .drawing-status[aria-expanded='true'] .drawing-status-chevron {
-  transform: rotate(180deg);
+  transform: scaleY(-1);
 }
 .drawing-details {
   margin-top: 8px;
@@ -2214,4 +2224,60 @@ select {
   .top-title {
     max-width: 90px;
   }
+}
+
+
+/* ------------------------------------------------------ session & view-as */
+
+.view-as-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 70;
+  min-height: 34px;
+  padding: 5px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: #1f2937;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgba(30, 28, 20, 0.18);
+}
+.view-as-exit {
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 7px;
+  padding: 3px 10px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.view-as-exit:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+.app-notice {
+  position: fixed;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 70;
+  max-width: calc(100vw - 28px);
+  margin: 0;
+  box-shadow: var(--shadow);
+}
+body.has-view-as-banner .folder-page {
+  padding-top: 58px;
+}
+body.has-view-as-banner .game-top-left,
+body.has-view-as-banner .game-top-right {
+  top: 46px;
+}
+body.has-view-as-banner .landing-page {
+  padding-top: 58px;
 }

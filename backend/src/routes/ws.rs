@@ -9,7 +9,7 @@ use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::auth::authenticate;
+use crate::auth::{authenticate, decode_share_token};
 use crate::error::ApiError;
 use crate::{AppState, WsPrincipal};
 
@@ -37,11 +37,13 @@ pub async fn create_share_ticket(
     State(state): State<AppState>,
     Path(token): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    let bytes = decode_share_token(&token)
+        .ok_or_else(|| ApiError::not_found("share_not_found", "Share link not found"))?;
     let game_id: Option<i64> = {
         let conn = state.read()?;
         conn.query_row(
             "SELECT id FROM games WHERE share_token = ?1",
-            [&token],
+            rusqlite::params![&bytes[..]],
             |row| row.get(0),
         )
         .optional()?

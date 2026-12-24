@@ -1,25 +1,34 @@
 import { ApiClient, apiErrorMessage } from '../api';
 import type { Me } from '../types';
-import { makeIconButton, setIcon } from './icons';
+import { makeIconButton, makeLabeledButton } from './icons';
 import {
   buildShortcutEditor,
   type ShortcutEditorResult,
 } from './shortcuts';
 import { confirmDialog } from './confirm';
-import { bindTextInputEscape, configureDialog, copyText, el, focusFirstIn, playerUrl, restoreFocus } from './utils';
+import {
+  bindTextInputEscape,
+  configureDialog,
+  copyText,
+  el,
+  focusFirstIn,
+  playerUrl,
+  restoreFocus,
+} from './utils';
 
 export interface PlayerSettingsTarget {
   id: number;
   username: string;
-  secret_token?: string;
 }
 
 export interface PlayerSettingsCallbacks {
   getMe(): Me;
   getSelfToken(): string;
   onSelfRenamed(): Promise<void>;
-  onSelfTokenRotated(newToken: string): Promise<void>;
+  onSelfNewToken(newToken: string): Promise<void>;
   onPlayerDataChanged(): Promise<void>;
+  onLogout?(): void;
+  onViewAs?(target: PlayerSettingsTarget): void;
 }
 
 function errorMessage(err: unknown): string {
@@ -34,6 +43,7 @@ export class PlayerSettingsModal {
   private openFlag = false;
   private target: PlayerSettingsTarget | null = null;
   private notice: string | null = null;
+  private createdLink: string | null = null;
   private shortcutEditor: ShortcutEditorResult | null = null;
   private card: HTMLDivElement;
   private previousFocus: Element | null = null;
@@ -77,6 +87,7 @@ export class PlayerSettingsModal {
     this.previousFocus = document.activeElement;
     this.target = { ...target };
     this.notice = null;
+    this.createdLink = null;
     this.openFlag = true;
     this.overlay.style.display = '';
     this.render();
@@ -88,6 +99,7 @@ export class PlayerSettingsModal {
   close(): void {
     if (!this.openFlag) return;
     this.openFlag = false;
+    this.createdLink = null;
     this.shortcutEditor?.destroy();
     this.shortcutEditor = null;
     this.overlay.style.display = 'none';
@@ -107,24 +119,6 @@ export class PlayerSettingsModal {
 
   private isSelf(): boolean {
     return this.target?.id === this.callbacks.getMe().id;
-  }
-
-  private secretLink(): string {
-    const target = this.target;
-    if (!target) return '';
-    if (this.isSelf()) return playerUrl(this.callbacks.getSelfToken());
-    return target.secret_token ? playerUrl(target.secret_token) : '';
-  }
-
-  private flashCopyButton(btn: HTMLButtonElement, title: string): void {
-    setIcon(btn, 'check', 16);
-    btn.title = 'Copied';
-    window.setTimeout(() => {
-      if (btn.isConnected) {
-        setIcon(btn, 'copy', 16);
-        btn.title = title;
-      }
-    }, 1500);
   }
 
   private render(): void {
@@ -163,41 +157,102 @@ export class PlayerSettingsModal {
     this.body.appendChild(profileSec);
 
     const linkSec = el('section', 'modal-section');
-    linkSec.appendChild(el('h3', 'section-title', 'Secret Link'));
-    const link = this.secretLink();
-    const linkRow = el('div', 'row');
-    const linkInput = el('input', 'text-input link-input');
-    linkInput.type = 'text';
-    linkInput.readOnly = true;
-    linkInput.value = link;
-    bindTextInputEscape(linkInput);
-    const copyBtn = makeIconButton(
-      'copy',
-      'Copy secret link',
-      16,
-      'tool-btn icon-only small',
-    );
-    copyBtn.addEventListener('click', async () => {
-      const ok = await copyText(link);
-      if (ok) this.flashCopyButton(copyBtn, 'Copy secret link');
-      else {
-        this.notice = 'Copy failed. Select the link manually.';
-        this.render();
+    linkSec.appendChild(el('h3', 'section-title', 'Sign-in Link'));
+    const actions = el('div', 'row link-actions');
+    if (this.isSelf()) {
+      const copyMyLinkBtn = makeLabeledButton(
+        'copy',
+        'Copy my sign-in link',
+        'Copy my sign-in link',
+        16,
+        'tool-btn labeled primary',
+      );
+      copyMyLinkBtn.type = 'button';
+      copyMyLinkBtn.addEventListener('click', () => {
+        void this.copySelfLink();
+      });
+      actions.appendChild(copyMyLinkBtn);
+
+      const createLinkBtn = makeLabeledButton(
+        'key',
+        'Create new link',
+        'Create new link',
+        16,
+        'tool-btn labeled danger',
+      );
+      createLinkBtn.type = 'button';
+      createLinkBtn.addEventListener('click', () => {
+        void this.createNewLink(createLinkBtn);
+      });
+      actions.appendChild(createLinkBtn);
+
+      if (this.callbacks.onLogout) {
+        const logoutBtn = makeLabeledButton(
+          'user',
+          'Forget this device',
+          'Forget this device',
+          16,
+          'tool-btn labeled',
+        );
+        logoutBtn.type = 'button';
+        logoutBtn.addEventListener('click', () => {
+          this.close();
+          this.callbacks.onLogout?.();
+        });
+        actions.appendChild(logoutBtn);
       }
-    });
-    const rotateBtn = makeIconButton(
-      'key',
-      'Generate a new secret link',
-      16,
-      'tool-btn icon-only small danger',
-    );
-    rotateBtn.addEventListener('click', () => {
-      void this.rotateToken(rotateBtn);
-    });
-    linkRow.appendChild(linkInput);
-    linkRow.appendChild(copyBtn);
-    linkRow.appendChild(rotateBtn);
-    linkSec.appendChild(linkRow);
+    } else {
+      if (this.callbacks.onViewAs) {
+        const viewAsBtn = makeLabeledButton(
+          'user',
+          `View as ${target.username}`,
+          `View as ${target.username}`,
+          16,
+          'tool-btn labeled',
+        );
+        viewAsBtn.type = 'button';
+        viewAsBtn.addEventListener('click', () => {
+          const viewed = { ...target };
+          this.close();
+          this.callbacks.onViewAs?.(viewed);
+        });
+        actions.appendChild(viewAsBtn);
+      }
+
+      const createLinkBtn = makeLabeledButton(
+        'key',
+        'Create new link',
+        'Create new link',
+        16,
+        'tool-btn labeled danger',
+      );
+      createLinkBtn.type = 'button';
+      createLinkBtn.addEventListener('click', () => {
+        void this.createNewLink(createLinkBtn);
+      });
+      actions.appendChild(createLinkBtn);
+
+      if (this.createdLink) {
+        const copyLink = this.createdLink;
+        const copyBtn = makeLabeledButton(
+          'copy',
+          'Copy link',
+          'Copy link',
+          16,
+          'tool-btn labeled primary',
+        );
+        copyBtn.type = 'button';
+        copyBtn.addEventListener('click', async () => {
+          const ok = await copyText(copyLink);
+          if (!ok) {
+            this.notice = 'Copy failed. Check clipboard permissions and try again.';
+            if (this.openFlag) this.render();
+          }
+        });
+        actions.appendChild(copyBtn);
+      }
+    }
+    linkSec.appendChild(actions);
     this.body.appendChild(linkSec);
 
     const shortcutsSec = el('section', 'modal-section');
@@ -205,6 +260,14 @@ export class PlayerSettingsModal {
     this.shortcutEditor = buildShortcutEditor(target.id);
     shortcutsSec.appendChild(this.shortcutEditor.element);
     this.body.appendChild(shortcutsSec);
+  }
+
+  private async copySelfLink(): Promise<void> {
+    const ok = await copyText(playerUrl(this.callbacks.getSelfToken()));
+    if (!ok) {
+      this.notice = 'Copy failed. Check clipboard permissions and try again.';
+      if (this.openFlag) this.render();
+    }
   }
 
   private async saveUsername(
@@ -234,14 +297,14 @@ export class PlayerSettingsModal {
     }
   }
 
-  private async rotateToken(btn: HTMLButtonElement): Promise<void> {
+  private async createNewLink(btn: HTMLButtonElement): Promise<void> {
     const target = this.target;
     if (!target) return;
     if (
       !(await confirmDialog({
-        title: 'Generate new secret link',
-        message: `Generate a new secret link for ${target.username}? The old link will stop working.`,
-        confirmLabel: 'Generate New Link',
+        title: 'Create new link',
+        message: `Create a new sign-in link for ${target.username}? Your previous link will stop working.`,
+        confirmLabel: 'Create New Link',
         danger: true,
       }))
     ) {
@@ -249,12 +312,12 @@ export class PlayerSettingsModal {
     }
     btn.disabled = true;
     try {
-      const res = await this.api.rotateToken(target.id);
+      const res = await this.api.newToken(target.id);
       this.notice = null;
       if (this.isSelf()) {
-        await this.callbacks.onSelfTokenRotated(res.secret_token);
+        await this.callbacks.onSelfNewToken(res.secret_token);
       } else {
-        target.secret_token = res.secret_token;
+        this.createdLink = playerUrl(res.secret_token);
         await this.callbacks.onPlayerDataChanged();
       }
       if (this.openFlag) this.render();

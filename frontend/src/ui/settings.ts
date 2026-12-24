@@ -1,6 +1,6 @@
 import { ApiClient, ApiError, apiErrorMessage } from '../api';
 import type { GameMeta, Me } from '../types';
-import { makeIconButton, setIcon } from './icons';
+import { makeIconButton, makeLabeledButton, setIcon } from './icons';
 import {
   buildShortcutEditor,
   type ShortcutEditorResult,
@@ -220,16 +220,16 @@ export class SettingsModal {
     });
     shareRow.appendChild(shareCopyBtn);
     if (canHost) {
-      const rotateShareBtn = makeIconButton(
+      const newShareLinkBtn = makeIconButton(
         'key',
-        'Generate a new spectator link',
+        'Create new link',
         16,
         'tool-btn icon-only small danger',
       );
-      rotateShareBtn.addEventListener('click', () => {
-        void this.rotateShareLink(rotateShareBtn);
+      newShareLinkBtn.addEventListener('click', () => {
+        void this.createNewShareLink(newShareLinkBtn);
       });
-      shareRow.appendChild(rotateShareBtn);
+      shareRow.appendChild(newShareLinkBtn);
     }
     shareSec.appendChild(shareRow);
     this.body.appendChild(shareSec);
@@ -272,13 +272,13 @@ export class SettingsModal {
         if (createdUrl) {
           const copyLinkBtn = makeIconButton(
             'copy',
-            `Copy secret link for ${member.username}`,
+            `Copy sign-in link for ${member.username}`,
             16,
             'tool-btn icon-only small',
           );
           copyLinkBtn.addEventListener('click', async () => {
             const ok = await copyText(createdUrl);
-            if (ok) this.flashCopyButton(copyLinkBtn, `Copy secret link for ${member.username}`);
+            if (ok) this.flashCopyButton(copyLinkBtn, `Copy sign-in link for ${member.username}`);
             else this.showCopyError();
           });
           controls.appendChild(copyLinkBtn);
@@ -334,27 +334,21 @@ export class SettingsModal {
       if (this.createdInviteLink) {
         const linkUrl = this.createdInviteLink;
         const linkBox = el('div', 'invite-link-box');
-        linkBox.appendChild(el('div', 'muted-text', 'New player secret link'));
-        const row = el('div', 'row');
-        const linkInput = el('input', 'text-input link-input');
-        linkInput.type = 'text';
-        linkInput.readOnly = true;
-        linkInput.value = linkUrl;
-        bindTextInputEscape(linkInput);
-        const copyBtn = makeIconButton(
+        linkBox.appendChild(el('div', 'muted-text', 'New player sign-in link'));
+        const copyBtn = makeLabeledButton(
           'copy',
-          'Copy secret link',
+          'Copy sign-in link',
+          'Copy sign-in link',
           16,
-          'tool-btn icon-only small',
+          'tool-btn labeled primary',
         );
+        copyBtn.type = 'button';
         copyBtn.addEventListener('click', async () => {
           const ok = await copyText(linkUrl);
-          if (ok) this.flashCopyButton(copyBtn, 'Copy secret link');
+          if (ok) this.flashLabeledCopyButton(copyBtn, 'Copy sign-in link');
           else this.showCopyError();
         });
-        row.appendChild(linkInput);
-        row.appendChild(copyBtn);
-        linkBox.appendChild(row);
+        linkBox.appendChild(copyBtn);
         memberList.appendChild(linkBox);
       }
 
@@ -389,25 +383,29 @@ export class SettingsModal {
       const hostSec = el('section', 'modal-section host-controls');
       hostSec.appendChild(el('h3', 'section-title', 'Host Controls'));
 
-      const optionLabel = el('label', 'checkbox-row');
-      const checkbox = document.createElement('input');
-      checkbox.type = 'checkbox';
-      checkbox.checked = meta.show_erased_strokes;
-      checkbox.addEventListener('change', () => {
-        void this.updateGameOptions(checkbox.checked);
-      });
-      optionLabel.appendChild(checkbox);
-      const optionText = el('span', 'checkbox-row-text');
-      optionText.appendChild(el('span', 'checkbox-row-title', 'Show erased strokes in animations'));
-      optionText.appendChild(
-        el(
-          'span',
-          'checkbox-row-hint',
-          'Include strokes erased within the same drawing.',
-        ),
-      );
-      optionLabel.appendChild(optionText);
-      hostSec.appendChild(optionLabel);
+      if (me.is_root) {
+        const optionLabel = el('label', 'checkbox-row');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.checked = meta.show_erased_strokes;
+        checkbox.addEventListener('change', () => {
+          void this.updateGameOptions(checkbox.checked);
+        });
+        optionLabel.appendChild(checkbox);
+        const optionText = el('span', 'checkbox-row-text');
+        optionText.appendChild(
+          el('span', 'checkbox-row-title', 'Show erased strokes in animations'),
+        );
+        optionText.appendChild(
+          el(
+            'span',
+            'checkbox-row-hint',
+            'Include strokes erased within the same drawing.',
+          ),
+        );
+        optionLabel.appendChild(optionText);
+        hostSec.appendChild(optionLabel);
+      }
 
       const actions = el('div', 'row host-actions');
       const otherMembers = meta.members.filter((m) => !m.is_host);
@@ -448,20 +446,32 @@ export class SettingsModal {
     }, 1500);
   }
 
+  private flashLabeledCopyButton(btn: HTMLButtonElement, title: string): void {
+    const label = btn.querySelector<HTMLSpanElement>('.btn-label');
+    if (label) label.textContent = 'Copied';
+    btn.title = 'Copied';
+    window.setTimeout(() => {
+      if (btn.isConnected) {
+        if (label) label.textContent = 'Copy sign-in link';
+        btn.title = title;
+      }
+    }, 1500);
+  }
+
   private showCopyError(): void {
     this.notice = {
-      text: 'Copy failed. Select the link manually.',
+      text: 'Copy failed. Check clipboard permissions and try again.',
       tone: 'error',
     };
     this.render();
   }
 
-  private async rotateShareLink(btn: HTMLButtonElement): Promise<void> {
+  private async createNewShareLink(btn: HTMLButtonElement): Promise<void> {
     if (
       !(await confirmDialog({
-        title: 'Generate new spectator link',
-        message: 'The old spectator link will stop working.',
-        confirmLabel: 'Generate New Link',
+        title: 'Create new link',
+        message: 'Create a new spectator link? Your previous spectator link will stop working.',
+        confirmLabel: 'Create New Link',
         danger: true,
       }))
     ) {
@@ -469,7 +479,7 @@ export class SettingsModal {
     }
     btn.disabled = true;
     try {
-      await this.api.patchGame(this.gameId, { rotate_share_token: true });
+      await this.api.patchGame(this.gameId, { new_share_token: true });
       this.notice = null;
       await this.refresh();
     } catch (err) {

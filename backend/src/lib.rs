@@ -7,6 +7,7 @@ pub mod models;
 pub mod routes;
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -25,13 +26,25 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 
-use crate::auth::hash_token;
+use crate::auth::{hash_token, ACT_AS_PLAYER_HEADER};
 use crate::backup::{BackupStatus, SharedBackupStatus};
 use crate::error::ApiError;
 
 pub const MAX_WS_CONNECTIONS: usize = 512;
-pub const DEFAULT_CORS_ORIGINS: &str =
-    "http://localhost,http://localhost:*,http://127.0.0.1,http://127.0.0.1:*";
+const LOOPBACK_CORS_ORIGINS: &str = concat!(
+    "http://localhost,http://localhost:*,",
+    "http://127.0.0.1,http://127.0.0.1:*,",
+    "http://[::1],http://[::1]:*"
+);
+pub const DEFAULT_CORS_ORIGINS: &str = LOOPBACK_CORS_ORIGINS;
+pub const DEV_CORS_ORIGINS: &str = concat!(
+    "http://localhost,http://localhost:*,",
+    "http://127.0.0.1,http://127.0.0.1:*,",
+    "http://[::1],http://[::1]:*,",
+    "http://10.0.0.0/8,http://10.0.0.0/8:*,",
+    "http://172.16.0.0/12,http://172.16.0.0/12:*,",
+    "http://192.168.0.0/16,http://192.168.0.0/16:*"
+);
 
 /// Read-only connections are pooled independently from the single writer.
 pub struct Db {
@@ -61,13 +74,6 @@ impl Db {
             writer: Mutex::new(conn),
             readers: Mutex::new(readers),
         })
-    }
-
-    pub fn has_readers(&self) -> bool {
-        self.readers
-            .lock()
-            .map(|readers| !readers.is_empty())
-            .unwrap_or(false)
     }
 
     pub fn write(&self) -> Result<MutexGuard<'_, Connection>, ApiError> {
@@ -275,9 +281,6 @@ impl AppState {
     pub fn notify_game(&self, game_id: i64, revision: i64) {
         let message = json!({"type": "game", "game_id": game_id, "revision": revision}).to_string();
         Self::send_scoped(&self.game_channels, game_id, &message);
-        if !self.db.has_readers() {
-            return;
-        }
         let mut recipients = Vec::new();
         if let Ok(conn) = self.read() {
             if let Ok(mut stmt) = conn.prepare(
@@ -474,10 +477,179 @@ pub fn parse_cors_origins(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn origin_matches(origin: &str, allowed: &[String]) -> bool {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ParsedHost {
+    Domain(String),
+    Ip(IpAddr),
+}
+
+#[derive(Debug, Clone)]
+struct ParsedOrigin {
+    scheme: String,
+    host: ParsedHost,
+    port: Option<u16>,
+}
+
+fn parse_host(raw: &str) -> Option<ParsedHost> {
+    if raw.is_empty() {
+        return None;
+    }
+    if let Some(inner) = raw.strip_prefix('[') {
+        let inner = inner.strip_suffix(']')?;
+        let ip: Ipv6Addr = inner.parse().ok()?;
+        return Some(ParsedHost::Ip(IpAddr::V6(ip)));
+    }
+    if raw.contains(':') || raw.contains('[') || raw.contains(']') {
+        return None;
+    }
+    if let Ok(ip) = raw.parse::<Ipv4Addr>() {
+        return Some(ParsedHost::Ip(IpAddr::V4(ip)));
+    }
+    if raw
+        .bytes()
+        .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    Some(ParsedHost::Domain(raw.to_ascii_lowercase()))
+}
+
+fn parse_origin(raw: &str) -> Option<ParsedOrigin> {
+    let (scheme, rest) = raw.split_once("://")?;
+    if scheme.is_empty()
+        || !scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
+    {
+        return None;
+    }
+    if rest.is_empty()
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('@')
+    {
+        return None;
+    }
+    let (host_raw, port_raw) = if rest.starts_with('[') {
+        let close = rest.find(']')?;
+        let host = &rest[..=close];
+        let after = &rest[close + 1..];
+        if after.is_empty() {
+            (host, None)
+        } else {
+            (host, Some(after.strip_prefix(':')?))
+        }
+    } else {
+        match rest.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host, Some(port)),
+            Some(_) => return None,
+            None => (rest, None),
+        }
+    };
+    let port = match port_raw {
+        Some(port) => {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(port.parse::<u16>().ok()?)
+        }
+        None => None,
+    };
+    Some(ParsedOrigin {
+        scheme: scheme.to_ascii_lowercase(),
+        host: parse_host(host_raw)?,
+        port,
+    })
+}
+
+enum PatternBase {
+    Host {
+        scheme: String,
+        host: ParsedHost,
+    },
+    Cidr {
+        scheme: String,
+        base: Ipv4Addr,
+        prefix: u8,
+    },
+}
+
+fn parse_pattern_base(raw: &str) -> Option<PatternBase> {
+    let (scheme, rest) = raw.split_once("://")?;
+    if scheme.is_empty()
+        || rest.is_empty()
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.contains('@')
+    {
+        return None;
+    }
+    if let Some((ip, prefix)) = rest.split_once('/') {
+        if prefix.is_empty() || !prefix.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let base: Ipv4Addr = ip.parse().ok()?;
+        let prefix: u8 = prefix.parse().ok()?;
+        if prefix > 32 {
+            return None;
+        }
+        Some(PatternBase::Cidr {
+            scheme: scheme.to_ascii_lowercase(),
+            base,
+            prefix,
+        })
+    } else {
+        Some(PatternBase::Host {
+            scheme: scheme.to_ascii_lowercase(),
+            host: parse_host(rest)?,
+        })
+    }
+}
+
+fn pattern_base_matches(pattern_base: &str, origin: &ParsedOrigin) -> bool {
+    let Some(base) = parse_pattern_base(pattern_base) else {
+        return false;
+    };
+    match base {
+        PatternBase::Host { scheme, host } => scheme == origin.scheme && host == origin.host,
+        PatternBase::Cidr {
+            scheme,
+            base,
+            prefix,
+        } => {
+            if scheme != origin.scheme {
+                return false;
+            }
+            let ParsedHost::Ip(IpAddr::V4(ip)) = origin.host else {
+                return false;
+            };
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            (u32::from(ip) & mask) == (u32::from(base) & mask)
+        }
+    }
+}
+
+pub fn origin_matches(origin: &str, allowed: &[String]) -> bool {
+    let Some(parsed) = parse_origin(origin) else {
+        return false;
+    };
     for pattern in allowed {
-        if let Some(prefix) = pattern.strip_suffix('*') {
-            if origin.starts_with(prefix) {
+        if let Some(base) = pattern.strip_suffix(":*") {
+            if parsed.port.is_some() && pattern_base_matches(base, &parsed) {
+                return true;
+            }
+        } else if pattern.contains("://")
+            && pattern
+                .split_once("://")
+                .map(|(_, rest)| rest.contains('/'))
+                .unwrap_or(false)
+        {
+            if parsed.port.is_none() && pattern_base_matches(pattern, &parsed) {
                 return true;
             }
         } else if origin == pattern {
@@ -485,6 +657,45 @@ fn origin_matches(origin: &str, allowed: &[String]) -> bool {
         }
     }
     false
+}
+
+pub fn is_rfc1918_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168)
+}
+
+pub fn validate_production_origin(origin: &str) -> Result<(), String> {
+    if origin.contains('*') {
+        return Err(format!(
+            "wildcard origin is not allowed in production: {origin}"
+        ));
+    }
+    if !origin.starts_with("https://") {
+        return Err(format!("production origins must use https://: {origin}"));
+    }
+    let parsed = parse_origin(origin).ok_or_else(|| format!("invalid origin: {origin}"))?;
+    match &parsed.host {
+        ParsedHost::Domain(host) if host == "localhost" || host.ends_with(".localhost") => Err(
+            format!("localhost origin is not allowed in production: {origin}"),
+        ),
+        ParsedHost::Ip(IpAddr::V4(ip)) if ip.is_loopback() || is_rfc1918_ipv4(*ip) => Err(format!(
+            "private or loopback origin is not allowed in production: {origin}"
+        )),
+        ParsedHost::Ip(IpAddr::V6(ip)) if ip.is_loopback() => Err(format!(
+            "loopback origin is not allowed in production: {origin}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+pub fn validate_production_origins(origins: &[String]) -> Result<(), String> {
+    if origins.is_empty() {
+        return Err("CORS_ORIGINS must not be empty in production".to_string());
+    }
+    for origin in origins {
+        validate_production_origin(origin)?;
+    }
+    Ok(())
 }
 
 pub fn build_app(state: AppState) -> Router {
@@ -508,6 +719,7 @@ pub fn build_app(state: AppState) -> Router {
             CONTENT_TYPE,
             ACCEPT,
             axum::http::HeaderName::from_static("idempotency-key"),
+            axum::http::HeaderName::from_static(ACT_AS_PLAYER_HEADER),
         ]);
 
     let trace = TraceLayer::new_for_http()
@@ -551,13 +763,13 @@ pub fn init_root(conn: &Connection, username: &str) -> Result<(i64, String, bool
         // fresh recovery link for the existing root account.
         conn.execute(
             "UPDATE players SET is_root = 1, token_hash = ?1 WHERE id = ?2",
-            rusqlite::params![token_hash, id],
+            rusqlite::params![&token_hash[..], id],
         )?;
         return Ok((id, token, false));
     }
     conn.execute(
         "INSERT INTO players (username, token_hash, is_root) VALUES (?1, ?2, 1)",
-        rusqlite::params![username, token_hash],
+        rusqlite::params![username, &token_hash[..]],
     )?;
     Ok((conn.last_insert_rowid(), token, true))
 }

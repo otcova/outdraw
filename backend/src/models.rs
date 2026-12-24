@@ -38,7 +38,7 @@ pub struct PlayerListItem {
 }
 
 #[derive(Debug, Serialize)]
-pub struct RotateTokenResp {
+pub struct NewTokenResp {
     pub id: i64,
     pub secret_token: String,
 }
@@ -79,7 +79,7 @@ pub struct PatchGameReq {
     pub title: Option<String>,
     pub host_player_id: Option<i64>,
     pub show_erased_strokes: Option<bool>,
-    pub rotate_share_token: Option<bool>,
+    pub new_share_token: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]

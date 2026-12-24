@@ -1,11 +1,21 @@
+use std::fs::OpenOptions;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use outdraw_backend::auth::{decode_share_token, hash_token};
 use outdraw_backend::db;
-use outdraw_backend::{build_app, init_root, AppState};
+use outdraw_backend::{
+    build_app, init_root, origin_matches, parse_cors_origins, validate_production_origin,
+    validate_production_origins, AppState, DEFAULT_CORS_ORIGINS, DEV_CORS_ORIGINS,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -201,39 +211,47 @@ async fn accept_invitation(app: &Router, game_id: i64, token: &str) {
 }
 
 #[test]
-fn init_root_creates_hashed_22_char_token_and_rotates_on_rerun() {
+fn init_root_creates_hashed_22_char_token_and_new_token_on_rerun() {
     let path = test_db_path("init-root");
     let conn = db::open(&path).unwrap();
     let (id, token, created) = init_root(&conn, "admin").unwrap();
     assert!(created);
     assert_eq!(token.len(), 22);
-    let stored_hash: String = conn
+    let stored_hash: Vec<u8> = conn
         .query_row(
             "SELECT token_hash FROM players WHERE id = ?1",
             [id],
             |row| row.get(0),
         )
         .unwrap();
-    assert_ne!(stored_hash, token);
-    assert_eq!(stored_hash, outdraw_backend::auth::hash_token(&token));
+    assert_eq!(stored_hash.len(), 32);
+    assert_ne!(stored_hash, token.as_bytes());
+    assert_eq!(
+        stored_hash,
+        outdraw_backend::auth::hash_token(&token).to_vec()
+    );
 
     let (_, token2, created2) = init_root(&conn, "admin").unwrap();
     assert!(!created2);
     assert_ne!(token, token2);
     assert_eq!(token2.len(), 22);
-    let stored_hash2: String = conn
+    let stored_hash2: Vec<u8> = conn
         .query_row(
             "SELECT token_hash FROM players WHERE id = ?1",
             [id],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(stored_hash2, outdraw_backend::auth::hash_token(&token2));
+    assert_eq!(stored_hash2.len(), 32);
+    assert_eq!(
+        stored_hash2,
+        outdraw_backend::auth::hash_token(&token2).to_vec()
+    );
     let _ = std::fs::remove_file(&path);
 }
 
 #[tokio::test]
-async fn auth_and_token_rotation() {
+async fn auth_and_token_new_link() {
     let (app, _, root_token) = test_app();
 
     // Missing token is unauthorized.
@@ -257,17 +275,17 @@ async fn auth_and_token_rotation() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(me["username"], "bob");
 
-    // Rotate Bob's token: old token invalidated, new token works.
-    let (status, rotated) = request_json(
+    // Create a new link for Bob: old token invalidated, new token works.
+    let (status, created_link) = request_json(
         &app,
         Method::POST,
-        &format!("/api/players/{bob_id}/rotate-token"),
+        &format!("/api/players/{bob_id}/new-token"),
         Some(&root_token),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let new_token = rotated["secret_token"].as_str().unwrap().to_string();
+    let new_token = created_link["secret_token"].as_str().unwrap().to_string();
     assert_eq!(new_token.len(), 22);
     assert_ne!(new_token, bob_token);
 
@@ -277,29 +295,29 @@ async fn auth_and_token_rotation() {
     assert_eq!(status, StatusCode::OK);
 
     // Players can generate their own new secret link.
-    let (status, own_rotated) = request_json(
+    let (status, own_created) = request_json(
         &app,
         Method::POST,
-        &format!("/api/players/{bob_id}/rotate-token"),
+        &format!("/api/players/{bob_id}/new-token"),
         Some(&new_token),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let own_token = own_rotated["secret_token"].as_str().unwrap().to_string();
-    assert_ne!(own_token, new_token);
+    let own_new_token = own_created["secret_token"].as_str().unwrap().to_string();
+    assert_ne!(own_new_token, new_token);
     let (status, _) = request(&app, Method::GET, "/api/me", Some(&new_token), None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = request(&app, Method::GET, "/api/me", Some(&own_token), None).await;
+    let (status, _) = request(&app, Method::GET, "/api/me", Some(&own_new_token), None).await;
     assert_eq!(status, StatusCode::OK);
 
-    // Players cannot rotate another player's token.
+    // Players cannot create a new link for another player.
     let (carol_id, _) = create_player(&app, &root_token, "carol").await;
     let (status, _) = request(
         &app,
         Method::POST,
-        &format!("/api/players/{carol_id}/rotate-token"),
-        Some(&own_token),
+        &format!("/api/players/{carol_id}/new-token"),
+        Some(&own_new_token),
         None,
     )
     .await;
@@ -838,7 +856,7 @@ async fn invitations_require_acceptance_and_created_players_cleanup() {
 }
 
 #[tokio::test]
-async fn spectator_share_link_is_read_only_and_rotates_with_saved_crop() {
+async fn spectator_share_link_is_read_only_and_new_link_uses_saved_crop() {
     let (app, _, root_token) = test_app();
     let game_id = create_game(&app, &root_token, "Shared Story").await;
 
@@ -935,13 +953,13 @@ async fn spectator_share_link_is_read_only_and_rotates_with_saved_crop() {
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-    // Host can rotate the spectator link; the old one stops working.
+    // Host can create a new spectator link; the old one stops working.
     let (status, patched) = request_json(
         &app,
         Method::PATCH,
         &format!("/api/games/{game_id}"),
         Some(&root_token),
-        Some(json!({"rotate_share_token": true})),
+        Some(json!({"new_share_token": true})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{patched}");
@@ -1727,4 +1745,704 @@ async fn ws_ticket_routes_and_admin_status() {
     assert_eq!(status_body["schema_version"], 1);
     assert_eq!(status_body["active_ws"], 0);
     assert!(status_body.get("database").is_some());
+}
+
+#[tokio::test]
+async fn token_hashes_and_share_tokens_are_raw_blobs_and_bad_share_tokens_404() {
+    let path = test_db_path("blob");
+    let conn = db::open(&path).unwrap();
+    let (root_id, root_token, _) = init_root(&conn, "root").unwrap();
+    let (hash_type, hash_len, hash_value): (String, i64, Vec<u8>) = conn
+        .query_row(
+            "SELECT typeof(token_hash), length(token_hash), token_hash FROM players WHERE id = ?1",
+            [root_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(hash_type, "blob");
+    assert_eq!(hash_len, 32);
+    assert_eq!(hash_value, hash_token(&root_token).to_vec());
+
+    let state = AppState::new(conn);
+    let app = build_app(state);
+    let game_id = create_game(&app, &root_token, "Blob Game").await;
+    let (_, meta) = request_json(
+        &app,
+        Method::GET,
+        &format!("/api/games/{game_id}/meta"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    let share_token = meta["share_token"].as_str().unwrap().to_string();
+    assert_eq!(share_token.len(), 22);
+    let decoded_share = decode_share_token(&share_token).expect("valid share token");
+    assert_eq!(decoded_share.len(), 16);
+
+    let inspect = rusqlite::Connection::open(&path).unwrap();
+    let (share_type, share_len, share_bytes): (String, i64, Vec<u8>) = inspect
+        .query_row(
+            "SELECT typeof(share_token), length(share_token), share_token FROM games WHERE id = ?1",
+            [game_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(share_type, "blob");
+    assert_eq!(share_len, 16);
+    assert_eq!(share_bytes, decoded_share.to_vec());
+
+    for bad in [
+        "short",
+        "not-a-valid-share-token!!!",
+        "aaaaaaaaaaaaaaaaaaaaaa",
+    ] {
+        let (status, body) = request_json(
+            &app,
+            Method::GET,
+            &format!("/api/shares/{bad}/meta"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad}: {body}");
+        assert_eq!(body["error"], "share_not_found");
+        let (status, _) = request(
+            &app,
+            Method::GET,
+            &format!("/api/shares/{bad}/actions?after_seq=-1&client_rev=0"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, body) = request_json(
+            &app,
+            Method::POST,
+            &format!("/api/shares/{bad}/ws-ticket"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "share_not_found");
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn cors_origin_matching_is_strict_and_dev_allows_private_lan() {
+    let default_origins = parse_cors_origins(DEFAULT_CORS_ORIGINS);
+    for ok in [
+        "http://localhost",
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://[::1]:3000",
+    ] {
+        assert!(origin_matches(ok, &default_origins), "{ok}");
+    }
+    for bad in [
+        "http://localhost:evil.com",
+        "http://localhost:99999",
+        "http://localhost:3000.evil.com",
+        "http://evil-localhost:3000",
+        "http://192.168.1.5:3000",
+        "https://localhost:3000",
+    ] {
+        assert!(!origin_matches(bad, &default_origins), "{bad}");
+    }
+
+    let dev_origins = parse_cors_origins(DEV_CORS_ORIGINS);
+    for ok in [
+        "http://localhost:3000",
+        "http://10.0.0.5:3000",
+        "http://10.255.255.254",
+        "http://172.16.0.1:3000",
+        "http://172.31.255.254:3000",
+        "http://192.168.0.2:3000",
+        "http://192.168.255.254",
+    ] {
+        assert!(origin_matches(ok, &dev_origins), "{ok}");
+    }
+    for bad in [
+        "http://172.15.0.1:3000",
+        "http://172.32.0.1:3000",
+        "http://192.169.0.1:3000",
+        "http://8.8.8.8:3000",
+        "https://192.168.1.5:3000",
+        "http://localhost:evil.com",
+    ] {
+        assert!(!origin_matches(bad, &dev_origins), "{bad}");
+    }
+}
+
+#[test]
+fn production_origin_validation_rejects_unsafe_origins() {
+    assert!(validate_production_origin("https://app.example.com").is_ok());
+    assert!(validate_production_origin("https://app.example.com:8443").is_ok());
+    assert!(validate_production_origins(&["https://app.example.com".to_string()]).is_ok());
+    assert!(validate_production_origins(&[]).is_err());
+    for bad in [
+        "*",
+        "https://*.example.com",
+        "http://app.example.com",
+        "app.example.com",
+        "https://localhost",
+        "https://localhost:8443",
+        "https://127.0.0.1",
+        "https://127.0.0.2:8443",
+        "https://[::1]",
+        "https://10.0.0.1",
+        "https://172.16.0.1",
+        "https://172.31.255.254",
+        "https://192.168.1.1",
+        "https://app.example.com/path",
+    ] {
+        assert!(validate_production_origin(bad).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn root_view_as_player_is_read_only_and_scoped() {
+    let (app, root_id, root_token) = test_app();
+    let (bob_id, bob_token) = create_player(&app, &root_token, "bob").await;
+    let bob_game = create_game(&app, &bob_token, "Bob Game").await;
+    let root_game = create_game(&app, &root_token, "Root Game").await;
+    let bob_id_s = bob_id.to_string();
+    let root_id_s = root_id.to_string();
+    let xact = [("X-Act-As-Player", bob_id_s.as_str())];
+
+    let (status, _, bytes) =
+        request_with_headers(&app, Method::GET, "/api/me", Some(&root_token), None, &xact).await;
+    assert_eq!(status, StatusCode::OK);
+    let me: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(me["username"], "bob");
+    assert_eq!(me["is_root"], false);
+    let game_ids: Vec<i64> = me["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["id"].as_i64().unwrap())
+        .collect();
+    assert!(game_ids.contains(&bob_game));
+    assert!(!game_ids.contains(&root_game));
+
+    let (status, _, bytes) = request_with_headers(
+        &app,
+        Method::GET,
+        &format!("/api/games/{bob_game}/meta"),
+        Some(&root_token),
+        None,
+        &xact,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let meta: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(meta["role"], "painter");
+    assert_eq!(meta["is_host"], true);
+
+    let (status, _, _) = request_with_headers(
+        &app,
+        Method::GET,
+        &format!("/api/games/{root_game}/meta"),
+        Some(&root_token),
+        None,
+        &xact,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Root-only endpoints reflect the viewed player's permissions.
+    let (status, _, _) = request_with_headers(
+        &app,
+        Method::GET,
+        "/api/players",
+        Some(&root_token),
+        None,
+        &xact,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // A real non-root caller cannot use the header.
+    let (status, _, _) = request_with_headers(
+        &app,
+        Method::GET,
+        "/api/me",
+        Some(&bob_token),
+        None,
+        &[("X-Act-As-Player", root_id_s.as_str())],
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // All mutations are rejected while viewing as a player.
+    for (method, path, body) in [
+        (Method::POST, "/api/games".to_string(), Some(b"{}".to_vec())),
+        (
+            Method::PATCH,
+            format!("/api/games/{bob_game}"),
+            Some(b"{}".to_vec()),
+        ),
+        (Method::DELETE, format!("/api/games/{root_game}"), None),
+        (
+            Method::PATCH,
+            format!("/api/players/{bob_id}"),
+            Some(b"{}".to_vec()),
+        ),
+        (
+            Method::POST,
+            format!("/api/players/{bob_id}/new-token"),
+            None,
+        ),
+    ] {
+        let (status, _, bytes) =
+            request_with_headers(&app, method, &path, Some(&root_token), body, &xact).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], "forbidden");
+        assert_eq!(body["message"], "View-as mode is read-only");
+    }
+
+    let (status, _, bytes) = request_with_headers(
+        &app,
+        Method::GET,
+        "/api/me",
+        Some(&root_token),
+        None,
+        &[("X-Act-As-Player", "not-a-number")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"], "invalid_act_as_player");
+
+    let (status, _, bytes) = request_with_headers(
+        &app,
+        Method::GET,
+        "/api/me",
+        Some(&root_token),
+        None,
+        &[("X-Act-As-Player", "999999")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"], "player_not_found");
+
+    // CORS preflight must allow the view-as header before auth checks.
+    let req = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/api/me")
+        .header("origin", "http://localhost:3000")
+        .header("access-control-request-method", "GET")
+        .header(
+            "access-control-request-headers",
+            "authorization, x-act-as-player",
+        )
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert!(resp.status().is_success());
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-origin")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "http://localhost:3000"
+    );
+    let allowed_headers = resp
+        .headers()
+        .get("access-control-allow-headers")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(
+        allowed_headers.contains("x-act-as-player"),
+        "{allowed_headers}"
+    );
+}
+
+async fn status_with_connect_info(
+    app: &Router,
+    path: &str,
+    addr: SocketAddr,
+    forwarded_for: &str,
+) -> StatusCode {
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri(path)
+        .header("x-forwarded-for", forwarded_for)
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(addr));
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn rate_limit_uses_last_forwarded_for_from_loopback_only() {
+    let (app, _, _) = test_app();
+    let path = "/api/ws-ticket";
+    let loopback: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+    for _ in 0..240 {
+        assert_eq!(
+            status_with_connect_info(&app, path, loopback, "1.2.3.4, 5.6.7.8").await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        status_with_connect_info(&app, path, loopback, "1.2.3.4, 5.6.7.8").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // Same first entry but a different final proxy entry is a separate bucket.
+    assert_eq!(
+        status_with_connect_info(&app, path, loopback, "1.2.3.4, 9.9.9.9").await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A non-loopback peer ignores X-Forwarded-For entirely and buckets by peer IP.
+    let direct: SocketAddr = "203.0.113.7:50000".parse().unwrap();
+    for i in 0..240 {
+        let xff = format!("10.0.0.1, 198.51.100.{i}");
+        assert_eq!(
+            status_with_connect_info(&app, path, direct, &xff).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        status_with_connect_info(&app, path, direct, "203.0.113.99").await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn notify_game_delivers_to_player_channels_without_pooled_readers() {
+    let path = test_db_path("notify");
+    let conn = db::open(&path).unwrap();
+    let (root_id, root_token, _) = init_root(&conn, "root").unwrap();
+    let state = AppState::new(conn);
+    let app = build_app(state.clone());
+    let game_id = create_game(&app, &root_token, "Notify").await;
+    let mut rx = state.subscribe_player(root_id);
+    let guards: Vec<_> = (0..4).map(|_| state.read().unwrap()).collect();
+
+    state.notify_game(game_id, 7);
+
+    let message = rx
+        .try_recv()
+        .expect("player channel should receive game event");
+    let event: Value = serde_json::from_str(&message).unwrap();
+    assert_eq!(event["type"], "game");
+    assert_eq!(event["game_id"], game_id);
+    assert_eq!(event["revision"], 7);
+    drop(guards);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[tokio::test]
+async fn patch_game_root_only_erased_and_noop_revision() {
+    let (app, _, root_token) = test_app();
+    let (bob_id, bob_token) = create_player(&app, &root_token, "bob").await;
+    let game_id = create_game(&app, &bob_token, "Bob Hosted").await;
+
+    let (status, body) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&bob_token),
+        Some(json!({"show_erased_strokes": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, body) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&bob_token),
+        Some(json!({"title": "Bob Hosted"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["revision"], 0);
+
+    let (status, body) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&bob_token),
+        Some(json!({"host_player_id": bob_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["revision"], 0);
+
+    let (status, body) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&root_token),
+        Some(json!({"show_erased_strokes": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["show_erased_strokes"], true);
+    assert_eq!(body["revision"], 1);
+
+    let (status, body) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&root_token),
+        Some(json!({
+            "title": "Bob Hosted",
+            "show_erased_strokes": true,
+            "host_player_id": bob_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["revision"], 1);
+
+    let (status, _) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&bob_token),
+        Some(json!({"show_erased_strokes": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn idempotency_keys_are_scoped_per_player() {
+    let (app, _, root_token) = test_app();
+    let game_id = create_game(&app, &root_token, "Scoped Keys").await;
+    let (_, bob_token) = create_player(&app, &root_token, "bob").await;
+    invite(&app, &root_token, game_id, "bob", "painter").await;
+    accept_invitation(&app, game_id, &bob_token).await;
+    request_json(
+        &app,
+        Method::POST,
+        &format!("/api/games/{game_id}/frames/start"),
+        Some(&root_token),
+        None,
+    )
+    .await;
+    let path = format!("/api/games/{game_id}/actions");
+    let headers = [("Idempotency-Key", "same-key")];
+    let (status, _, bytes) = request_with_headers(
+        &app,
+        Method::POST,
+        &path,
+        Some(&root_token),
+        Some(stroke_action_body(1.0)),
+        &headers,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "{:?}",
+        String::from_utf8_lossy(&bytes)
+    );
+
+    let (status, _, bytes) = request_with_headers(
+        &app,
+        Method::POST,
+        &path,
+        Some(&bob_token),
+        Some(stroke_action_body(2.0)),
+        &headers,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"], "frame_locked");
+}
+
+fn cli_command() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_outdraw-backend"));
+    for key in [
+        "OUTDRAW_ENV",
+        "PORT",
+        "BIND_ADDR",
+        "DB_PATH",
+        "BACKUP_DIR",
+        "CORS_ORIGINS",
+        "PUBLIC_FRONTEND_URL",
+        "RUST_LOG",
+    ] {
+        cmd.env_remove(key);
+    }
+    cmd.env("RUST_LOG", "info");
+    cmd
+}
+
+fn run_cli(args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut cmd = cli_command();
+    cmd.args(args);
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    cmd.output().expect("run backend binary")
+}
+
+fn wait_for_log(path: &Path, needle: &str, timeout: Duration) -> String {
+    let start = Instant::now();
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        if text.contains(needle) {
+            return text;
+        }
+        if start.elapsed() > timeout {
+            return text;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn cli_fails_fast_for_bad_modes_ports_and_unsafe_production_config() {
+    let conflict = run_cli(&["--dev", "--prod"], &[]);
+    assert_eq!(conflict.status.code(), Some(2));
+    let env_bad = run_cli(&[], &[("OUTDRAW_ENV", "staging")]);
+    assert_eq!(env_bad.status.code(), Some(2));
+    let port_bad = run_cli(&[], &[("PORT", "not-a-port")]);
+    assert_eq!(port_bad.status.code(), Some(2));
+
+    let db = test_db_path("prod-fail");
+    let db_arg = db.as_str();
+    let missing_cors = run_cli(&["--prod", "--db", db_arg], &[]);
+    assert!(!missing_cors.status.success());
+    let non_loopback = run_cli(
+        &[
+            "--prod",
+            "--db",
+            db_arg,
+            "--bind",
+            "0.0.0.0",
+            "--cors-origins",
+            "https://app.example.com",
+        ],
+        &[],
+    );
+    assert!(!non_loopback.status.success());
+    for bad_origin in [
+        "",
+        "*",
+        "https://*.example.com",
+        "http://app.example.com",
+        "https://localhost",
+        "https://127.0.0.1",
+        "https://192.168.1.5",
+    ] {
+        let out = run_cli(
+            &["--prod", "--db", db_arg, "--cors-origins", bad_origin],
+            &[],
+        );
+        assert!(
+            !out.status.success(),
+            "production accepted unsafe origin {bad_origin:?}"
+        );
+    }
+
+    // Ops commands still work under production env even with otherwise unsafe config.
+    let init_db = test_db_path("prod-init");
+    let init = run_cli(
+        &["--db", init_db.as_str(), "--init-root", "admin"],
+        &[("OUTDRAW_ENV", "production"), ("BIND_ADDR", "0.0.0.0")],
+    );
+    assert!(
+        init.status.success(),
+        "init-root failed: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let _ = std::fs::remove_file(&init_db);
+    let _ = std::fs::remove_file(&db);
+}
+
+#[test]
+fn cli_logs_resolved_mode_addr_origins_and_db_in_production_and_dev() {
+    for (label, args, envs, expected_mode, expected_origin) in [
+        (
+            "prod-log",
+            vec![
+                "--prod",
+                "--port",
+                "0",
+                "--cors-origins",
+                "https://app.example.com",
+            ],
+            Vec::<(&str, &str)>::new(),
+            "production",
+            "https://app.example.com",
+        ),
+        (
+            "dev-log",
+            vec!["--dev", "--port", "0"],
+            Vec::<(&str, &str)>::new(),
+            "dev",
+            "http://192.168.0.0/16:*",
+        ),
+    ] {
+        let db = test_db_path(label);
+        let log = test_db_path(&format!("{label}-out"));
+        let log_file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&log)
+            .unwrap();
+        let stderr_file = log_file.try_clone().unwrap();
+        let mut cmd = cli_command();
+        cmd.args(&args)
+            .arg("--db")
+            .arg(&db)
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(stderr_file));
+        for (key, value) in envs {
+            cmd.env(key, value);
+        }
+        let mut child = cmd.spawn().expect("spawn backend");
+        let text = wait_for_log(
+            Path::new(&log),
+            "Outdraw backend listening",
+            Duration::from_secs(5),
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            text.contains("Outdraw backend listening"),
+            "{label} did not start:\n{text}"
+        );
+        assert!(text.contains(&format!("mode={expected_mode}")), "{text}");
+        assert!(
+            text.contains("addr=127.0.0.1:0") || text.contains("addr=0.0.0.0:0"),
+            "{text}"
+        );
+        if expected_mode == "production" {
+            assert!(
+                text.contains(&format!("cors_origins={expected_origin}")),
+                "{text}"
+            );
+        } else {
+            assert!(text.contains("cors_origins="), "{text}");
+            assert!(text.contains(expected_origin), "{text}");
+        }
+        assert!(text.contains(&format!("db={db}")), "{text}");
+        if expected_mode == "dev" {
+            assert!(text.contains("WARN"), "{text}");
+            assert!(
+                text.contains("plain HTTP is exposed on the local network"),
+                "{text}"
+            );
+        }
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_file(format!("{db}-wal"));
+        let _ = std::fs::remove_file(format!("{db}-shm"));
+    }
 }

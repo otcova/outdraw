@@ -154,39 +154,50 @@ interface CapsuleSegment {
 const strokePathCache = new WeakMap<Stroke, Path2D>();
 const strokeCapsuleCache = new WeakMap<Stroke, CapsuleSegment[]>();
 
+function buildCapsuleSegments(stroke: Stroke): CapsuleSegment[] {
+  const sampled = sampleSmoothStroke(stroke.points);
+  const segments: CapsuleSegment[] = [];
+  if (sampled.length === 1) {
+    const s = sampled[0];
+    segments.push({
+      ax: s.x,
+      ay: s.y,
+      bx: s.x,
+      by: s.y,
+      width: Math.max(0.4, (stroke.baseWidth * s.widthScale) / 64),
+    });
+  }
+  for (let i = 1; i < sampled.length; i++) {
+    const a = sampled[i - 1];
+    const b = sampled[i];
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 0.0001) continue;
+    const wa = (stroke.baseWidth * a.widthScale) / 128;
+    const wb = (stroke.baseWidth * b.widthScale) / 128;
+    segments.push({
+      ax: a.x,
+      ay: a.y,
+      bx: b.x,
+      by: b.y,
+      width: Math.max(0.25, (wa + wb) / 2),
+    });
+  }
+  return segments;
+}
+
 function drawVariableStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
+  useCache: boolean,
 ): void {
-  let segments = strokeCapsuleCache.get(stroke);
-  if (!segments) {
-    const sampled = sampleSmoothStroke(stroke.points);
-    segments = [];
-    if (sampled.length === 1) {
-      const s = sampled[0];
-      segments.push({
-        ax: s.x,
-        ay: s.y,
-        bx: s.x,
-        by: s.y,
-        width: Math.max(0.4, (stroke.baseWidth * s.widthScale) / 64),
-      });
+  let segments: CapsuleSegment[] | undefined;
+  if (useCache) {
+    segments = strokeCapsuleCache.get(stroke);
+    if (!segments) {
+      segments = buildCapsuleSegments(stroke);
+      strokeCapsuleCache.set(stroke, segments);
     }
-    for (let i = 1; i < sampled.length; i++) {
-      const a = sampled[i - 1];
-      const b = sampled[i];
-      if (Math.hypot(b.x - a.x, b.y - a.y) < 0.0001) continue;
-      const wa = (stroke.baseWidth * a.widthScale) / 128;
-      const wb = (stroke.baseWidth * b.widthScale) / 128;
-      segments.push({
-        ax: a.x,
-        ay: a.y,
-        bx: b.x,
-        by: b.y,
-        width: Math.max(0.25, (wa + wb) / 2),
-      });
-    }
-    strokeCapsuleCache.set(stroke, segments);
+  } else {
+    segments = buildCapsuleSegments(stroke);
   }
   if (segments.length === 0) return;
   ctx.lineCap = 'round';
@@ -205,7 +216,11 @@ function drawVariableStroke(
   }
 }
 
-export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
+export function drawStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: Stroke,
+  useCache = true,
+): void {
   const pts = stroke.points;
   if (pts.length === 0) return;
   const color = rgbaString(stroke.color);
@@ -222,17 +237,23 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void 
       ctx.fill();
       return;
     }
-    let path = strokePathCache.get(stroke);
-    if (!path) {
+    let path: Path2D | undefined;
+    if (useCache) {
+      path = strokePathCache.get(stroke);
+      if (!path) {
+        path = new Path2D();
+        traceSmoothPath(path, pts);
+        strokePathCache.set(stroke, path);
+      }
+    } else {
       path = new Path2D();
       traceSmoothPath(path, pts);
-      strokePathCache.set(stroke, path);
     }
     ctx.stroke(path);
     return;
   }
 
-  drawVariableStroke(ctx, stroke);
+  drawVariableStroke(ctx, stroke, useCache);
 }
 
 export class CanvasEngine {
@@ -256,6 +277,7 @@ export class CanvasEngine {
     y: number;
     radius: number;
     erase: boolean;
+    color?: RGBA;
   } | null = null;
   private rafId = 0;
   private resizeObserver: ResizeObserver;
@@ -340,7 +362,13 @@ export class CanvasEngine {
   }
 
   setHoverCursor(
-    cursor: { x: number; y: number; radius: number; erase: boolean } | null,
+    cursor: {
+      x: number;
+      y: number;
+      radius: number;
+      erase: boolean;
+      color?: RGBA;
+    } | null,
   ): void {
     this.hoverCursor = cursor;
     this.invalidate();
@@ -589,23 +617,29 @@ export class CanvasEngine {
       160,
       Math.max(3, cursor.radius * this.camera.zoom),
     );
+    const ink = cursor.erase ? '#dc2626' : '#111827';
+    const fill = cursor.erase
+      ? 'rgba(220, 38, 38, 0.08)'
+      : cursor.color
+        ? `rgba(${cursor.color[0]}, ${cursor.color[1]}, ${cursor.color[2]}, 0.12)`
+        : 'rgba(37, 99, 235, 0.06)';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.save();
     ctx.beginPath();
     ctx.arc(sx, sy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = cursor.erase
-      ? 'rgba(220, 38, 38, 0.08)'
-      : 'rgba(37, 99, 235, 0.06)';
+    ctx.fillStyle = fill;
     ctx.fill();
-    ctx.lineWidth = 1.25;
-    ctx.strokeStyle = cursor.erase ? '#dc2626' : '#1f2937';
+    // White outer halo plus a dark inner ring stays visible on paper and dark ink.
+    ctx.beginPath();
+    ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
     ctx.stroke();
-    if (!cursor.erase) {
-      ctx.beginPath();
-      ctx.arc(sx, sy, 1.25, 0, Math.PI * 2);
-      ctx.fillStyle = '#1f2937';
-      ctx.fill();
-    }
+    ctx.beginPath();
+    ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = ink;
+    ctx.stroke();
     ctx.restore();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
@@ -632,7 +666,7 @@ export class CanvasEngine {
     );
     if (this.preview) {
       ctx.globalAlpha = 0.92;
-      drawStroke(ctx, this.preview);
+      drawStroke(ctx, this.preview, false);
       ctx.globalAlpha = 1;
     }
     this.drawMarqueeOverlay();

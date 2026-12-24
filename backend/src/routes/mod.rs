@@ -7,13 +7,14 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderName, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde_json::json;
 
+use crate::auth::ACT_AS_PLAYER_HEADER;
 use crate::AppState;
 
 async fn health(State(state): State<AppState>) -> Response {
@@ -36,19 +37,33 @@ async fn rate_limit_middleware(
     if path == "/health" || path == "/api/ws" {
         return next.run(request).await;
     }
-    let ip = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(addr)| addr.ip().to_string())
-        .or_else(|| {
-            request
-                .headers()
-                .get("x-forwarded-for")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.split(',').next())
-                .map(|value| value.trim().to_string())
-        })
-        .unwrap_or_else(|| "unknown".to_string());
+    let ip = match request.extensions().get::<ConnectInfo<SocketAddr>>() {
+        Some(ConnectInfo(addr)) if addr.ip().is_loopback() => request
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .rfind(|entry| !entry.is_empty())
+            })
+            .map(ToString::to_string)
+            .unwrap_or_else(|| addr.ip().to_string()),
+        Some(ConnectInfo(addr)) => addr.ip().to_string(),
+        None => request
+            .headers()
+            .get("x-forwarded-for")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .rfind(|entry| !entry.is_empty())
+            })
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "unknown".to_string()),
+    };
     let method = request.method().clone();
     let is_write = !matches!(
         method,
@@ -65,6 +80,27 @@ async fn rate_limit_middleware(
             Json(json!({
                 "error": "rate_limited",
                 "message": "Too many requests. Please try again shortly."
+            })),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+async fn view_as_guard(request: Request, next: Next) -> Response {
+    if request
+        .headers()
+        .contains_key(HeaderName::from_static(ACT_AS_PLAYER_HEADER))
+        && !matches!(
+            request.method(),
+            &Method::GET | &Method::HEAD | &Method::OPTIONS
+        )
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "forbidden",
+                "message": "View-as mode is read-only"
             })),
         )
             .into_response();
@@ -101,10 +137,7 @@ pub fn router(state: AppState) -> Router {
             get(players::list_players).post(players::create_player),
         )
         .route("/api/players/{id}", patch(players::patch_player))
-        .route(
-            "/api/players/{id}/rotate-token",
-            post(players::rotate_token),
-        )
+        .route("/api/players/{id}/new-token", post(players::new_token))
         .route(
             "/api/games",
             get(games::list_all_games).post(games::create_game),
@@ -147,5 +180,6 @@ pub fn router(state: AppState) -> Router {
             rate_state,
             rate_limit_middleware,
         ))
+        .layer(middleware::from_fn(view_as_guard))
         .with_state(state)
 }

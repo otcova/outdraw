@@ -31,15 +31,25 @@ export function apiErrorMessage(err: unknown): string {
   return 'Something went wrong';
 }
 
-const DEFAULT_API_BASE =
-  typeof __API_URL__ === 'string' && __API_URL__
-    ? __API_URL__
-    : 'http://localhost:8080';
+const CONFIGURED_API_BASE =
+  typeof __API_URL__ === 'string' ? __API_URL__ : '';
+
+function resolveDefaultApiBase(): string {
+  if (CONFIGURED_API_BASE) return CONFIGURED_API_BASE;
+  const host =
+    typeof window !== 'undefined' && window.location.hostname
+      ? window.location.hostname
+      : 'localhost';
+  return `http://${host}:8080`;
+}
+
+const DEFAULT_API_BASE = resolveDefaultApiBase();
 
 export class ApiClient {
   private token: string;
   private shareMode: boolean;
   private apiBase: string;
+  private actAsPlayerId: number | null = null;
 
   constructor(
     token: string,
@@ -67,6 +77,14 @@ export class ApiClient {
     return this.token;
   }
 
+  setActAsPlayer(playerId: number | null): void {
+    this.actAsPlayerId = playerId;
+  }
+
+  isViewingAs(): boolean {
+    return this.actAsPlayerId !== null;
+  }
+
   async getWebSocketUrl(): Promise<string> {
     const path = this.shareMode
       ? `/api/shares/${encodeURIComponent(this.token)}/ws-ticket`
@@ -89,6 +107,9 @@ export class ApiClient {
     const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
     if (this.token) headers['Authorization'] = `Bearer ${this.token}`;
     if (contentType) headers['Content-Type'] = contentType;
+    if (this.actAsPlayerId !== null && method.toUpperCase() === 'GET') {
+      headers['X-Act-As-Player'] = String(this.actAsPlayerId);
+    }
     let resp: Response;
     try {
       resp = await fetch(`${this.apiBase}${path}`, {
@@ -169,10 +190,10 @@ export class ApiClient {
     );
   }
 
-  async rotateToken(id: number) {
+  async newToken(id: number) {
     return this.json<{ id: number; secret_token: string }>(
       'POST',
-      `/api/players/${id}/rotate-token`,
+      `/api/players/${id}/new-token`,
     );
   }
 
@@ -192,7 +213,7 @@ export class ApiClient {
       title?: string;
       host_player_id?: number;
       show_erased_strokes?: boolean;
-      rotate_share_token?: boolean;
+      new_share_token?: boolean;
     },
   ) {
     return this.json<{

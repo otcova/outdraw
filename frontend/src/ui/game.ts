@@ -70,7 +70,7 @@ interface AnimationState {
 }
 
 interface SelectionDragState {
-  kind: 'move' | 'scale' | 'rotate';
+  kind: 'move' | 'scale' | 'turn';
   startWorld: { x: number; y: number };
   center: { x: number; y: number };
   startAngle: number;
@@ -295,8 +295,7 @@ export class GameView {
         const prevMode = this.tool.mode;
         this.tool = tool;
         this.engine.setHoverCursor(null);
-        this.canvas.classList.toggle('picker-cursor', tool.mode === 'picker');
-        this.canvas.classList.toggle('select-cursor', tool.mode === 'select');
+        this.updateCursorClasses();
         if (tool.mode !== 'select' && (prevMode === 'select' || this.selectedSeqs.size > 0)) {
           this.clearSelection();
         }
@@ -549,7 +548,25 @@ export class GameView {
   }
 
   private canPaint(): boolean {
+    if (this.api.isViewingAs()) return false;
     return !!this.meta && (this.meta.role === 'painter' || this.me.is_root);
+  }
+
+  private updateCursorClasses(): void {
+    const canDraw = this.canDrawCanvasNow();
+    const brush =
+      canDraw && (this.tool.mode === 'pen' || this.tool.mode === 'eraser');
+    this.canvas.classList.toggle('brush-cursor', brush);
+    this.canvas.classList.toggle(
+      'picker-cursor',
+      canDraw && this.tool.mode === 'picker',
+    );
+    this.canvas.classList.toggle(
+      'select-cursor',
+      canDraw && this.tool.mode === 'select',
+    );
+    this.canvas.classList.toggle('pan-cursor', !canDraw);
+    if (!brush) this.engine.setHoverCursor(null);
   }
 
   private canDrawCanvasNow(): boolean {
@@ -892,6 +909,7 @@ export class GameView {
 
   private updateUI(): void {
     if (this.destroyed) return;
+    this.updateCursorClasses();
     if (!this.meta) {
       this.toolbar.setVisible(false);
       this.toolbar.setState({
@@ -930,7 +948,8 @@ export class GameView {
       !!open &&
       open.author_id === this.me.id &&
       this.canPaint();
-    const showSettings = !this.cameraMode && !this.isShareViewer;
+    const showSettings =
+      !this.cameraMode && !this.isShareViewer && !this.api.isViewingAs();
     const drawingAvailable =
       !this.cameraMode &&
       this.canPaint() &&
@@ -1132,7 +1151,7 @@ export class GameView {
     this.presencePopover.appendChild(details);
 
     if (open) {
-      if (this.meta && (this.meta.is_host || this.me.is_root)) {
+      if (this.canPaint() && this.meta && (this.meta.is_host || this.me.is_root)) {
         const forceBtn = makeLabeledButton(
           'camera',
           'Frame and finish',
@@ -1689,11 +1708,12 @@ export class GameView {
       y: world.y,
       radius,
       erase: this.tool.mode === 'eraser',
+      color: this.tool.mode === 'eraser' ? undefined : this.tool.color,
     });
   }
 
   private handlePickColor(screenX: number, screenY: number): void {
-    if (!this.meta || this.cameraMode) return;
+    if (!this.meta || this.cameraMode || !this.canPaint()) return;
     const world = this.engine.screenToWorld(screenX, screenY);
     const hit = findTopHit(
       this.engine.getStrokes(),
@@ -1713,7 +1733,7 @@ export class GameView {
     };
     this.toolbar.setTool(this.tool);
     this.toolbar.rememberColor(picked);
-    this.canvas.classList.remove('picker-cursor');
+    this.updateCursorClasses();
   }
 
   // -------------------------------------------------------------- selection
@@ -1808,7 +1828,7 @@ export class GameView {
       const dist = (p: { x: number; y: number }) =>
         Math.hypot(screenX - p.x, screenY - p.y);
       let kind: SelectionDragState['kind'] | null = null;
-      if (dist(geometry.rotation) <= handleRadius) kind = 'rotate';
+      if (dist(geometry.rotation) <= handleRadius) kind = 'turn';
       else if (geometry.corners.some((p) => dist(p) <= handleRadius - 1)) kind = 'scale';
       else if (
         screenX >= geometry.rect.minX &&
@@ -2602,7 +2622,7 @@ export class GameView {
   }
 
   private openSettings(): void {
-    if (!this.meta || this.isShareViewer) return;
+    if (!this.meta || this.isShareViewer || this.api.isViewingAs()) return;
     this.settings.open(this.gameId, this.meta, this.me);
   }
 
@@ -2699,7 +2719,10 @@ export class GameView {
         if (this.cameraMode) {
           const open = this.getOpenFrame();
           const allowed = this.forceFinishMode
-            ? !!open && !!this.meta && (this.meta.is_host || this.me.is_root)
+            ? !!open &&
+              !!this.meta &&
+              this.canPaint() &&
+              (this.meta.is_host || this.me.is_root)
             : !!open && open.author_id === this.me.id;
           if (
             allowed &&
@@ -2733,7 +2756,12 @@ export class GameView {
         }
         break;
       case 'settings':
-        if (!this.cameraMode && !this.mural.isOpen() && !this.isShareViewer) {
+        if (
+          !this.cameraMode &&
+          !this.mural.isOpen() &&
+          !this.isShareViewer &&
+          !this.api.isViewingAs()
+        ) {
           e.preventDefault();
           this.openSettings();
         }

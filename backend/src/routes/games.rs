@@ -5,7 +5,7 @@ use axum::Json;
 use rusqlite::{OptionalExtension, TransactionBehavior};
 use serde_json::json;
 
-use crate::auth::{authenticate, generate_token, hash_token};
+use crate::auth::{authenticate, encode_token, generate_token, generate_token_bytes, hash_token};
 use crate::db::now_ts;
 use crate::error::ApiError;
 use crate::models::{
@@ -17,6 +17,7 @@ use crate::AppState;
 struct GameAuthRow {
     host_player_id: i64,
     revision: i64,
+    show_erased_strokes: bool,
 }
 
 fn load_game_for_host(
@@ -25,11 +26,11 @@ fn load_game_for_host(
     actor_id: i64,
     is_root: bool,
 ) -> Result<GameAuthRow, ApiError> {
-    let row: Option<(i64, i64)> = tx
+    let row: Option<(i64, i64, i64)> = tx
         .query_row(
-            "SELECT host_player_id, revision FROM games WHERE id = ?1",
+            "SELECT host_player_id, revision, show_erased_strokes FROM games WHERE id = ?1",
             [game_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
     let row = row.ok_or_else(|| ApiError::not_found("game_not_found", "Game not found"))?;
@@ -39,6 +40,7 @@ fn load_game_for_host(
     Ok(GameAuthRow {
         host_player_id: row.0,
         revision: row.1,
+        show_erased_strokes: row.2 != 0,
     })
 }
 
@@ -66,10 +68,10 @@ pub async fn create_game(
     let actor = authenticate(&conn, &headers)?;
     let title = validate_title(&req.title)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let share_token = generate_token();
+    let share_token = generate_token_bytes();
     tx.execute(
         "INSERT INTO games (title, host_player_id, revision, share_token, created_at) VALUES (?1, ?2, 0, ?3, ?4)",
-        rusqlite::params![title, actor.id, share_token, now_ts()],
+        rusqlite::params![title, actor.id, &share_token[..], now_ts()],
     )?;
     let game_id = tx.last_insert_rowid();
     tx.execute(
@@ -132,6 +134,9 @@ pub async fn patch_game(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mut conn = state.lock()?;
     let actor = authenticate(&conn, &headers)?;
+    if req.show_erased_strokes.is_some() && !actor.is_root {
+        return Err(ApiError::forbidden("Root access required"));
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let game = load_game_for_host(&tx, id, actor.id, actor.is_root)?;
     let old_host = game.host_player_id;
@@ -151,17 +156,21 @@ pub async fn patch_game(
     }
 
     if let Some(show_erased) = req.show_erased_strokes {
-        tx.execute(
-            "UPDATE games SET show_erased_strokes = ?1 WHERE id = ?2",
-            rusqlite::params![show_erased as i64, id],
-        )?;
-        changed = true;
+        if show_erased != game.show_erased_strokes {
+            tx.execute(
+                "UPDATE games SET show_erased_strokes = ?1 WHERE id = ?2",
+                rusqlite::params![show_erased as i64, id],
+            )?;
+            changed = true;
+        }
     }
 
-    if req.rotate_share_token == Some(true) {
+    let new_share_token = req.new_share_token == Some(true);
+    if new_share_token {
+        let share_token = generate_token_bytes();
         tx.execute(
             "UPDATE games SET share_token = ?1 WHERE id = ?2",
-            rusqlite::params![generate_token(), id],
+            rusqlite::params![&share_token[..], id],
         )?;
         changed = true;
     }
@@ -176,30 +185,32 @@ pub async fn patch_game(
         if exists.is_none() {
             return Err(ApiError::not_found("player_not_found", "Player not found"));
         }
-        tx.execute(
-            "UPDATE games SET host_player_id = ?1 WHERE id = ?2",
-            rusqlite::params![new_host_id, id],
-        )?;
-        let is_member: Option<String> = tx
-            .query_row(
-                "SELECT role FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
-                rusqlite::params![id, new_host_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if is_member.is_none() {
+        if new_host_id != old_host {
             tx.execute(
-                "INSERT INTO game_memberships (game_id, player_id, role, status) VALUES (?1, ?2, 'painter', 'accepted')",
-                rusqlite::params![id, new_host_id],
+                "UPDATE games SET host_player_id = ?1 WHERE id = ?2",
+                rusqlite::params![new_host_id, id],
             )?;
-        } else {
-            tx.execute(
-                "UPDATE game_memberships SET status = 'accepted' WHERE game_id = ?1 AND player_id = ?2",
-                rusqlite::params![id, new_host_id],
-            )?;
+            let is_member: Option<String> = tx
+                .query_row(
+                    "SELECT role FROM game_memberships WHERE game_id = ?1 AND player_id = ?2",
+                    rusqlite::params![id, new_host_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if is_member.is_none() {
+                tx.execute(
+                    "INSERT INTO game_memberships (game_id, player_id, role, status) VALUES (?1, ?2, 'painter', 'accepted')",
+                    rusqlite::params![id, new_host_id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE game_memberships SET status = 'accepted' WHERE game_id = ?1 AND player_id = ?2",
+                    rusqlite::params![id, new_host_id],
+                )?;
+            }
+            new_host = new_host_id;
+            changed = true;
         }
-        new_host = new_host_id;
-        changed = true;
     }
 
     let new_revision = if changed {
@@ -214,16 +225,21 @@ pub async fn patch_game(
 
     // Read the updated row before committing so the response never races a
     // concurrent writer.
-    let (title, host_player_id, show_erased_strokes, share_token): (String, i64, i64, String) = tx
-        .query_row(
-            "SELECT title, host_player_id, show_erased_strokes, share_token FROM games WHERE id = ?1",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+    let (title, host_player_id, show_erased_strokes, share_token_bytes): (
+        String,
+        i64,
+        i64,
+        Vec<u8>,
+    ) = tx.query_row(
+        "SELECT title, host_player_id, show_erased_strokes, share_token FROM games WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let share_token = encode_token(&share_token_bytes);
     tx.commit()?;
     drop(conn);
 
-    if req.rotate_share_token == Some(true) {
+    if new_share_token {
         state.cancel_sockets_for_share(id);
     }
     if changed {
@@ -313,7 +329,7 @@ pub async fn invite(
             let token_hash = hash_token(&token);
             tx.execute(
                 "INSERT INTO players (username, token_hash, is_root, created_by_game_id) VALUES (?1, ?2, 0, ?3)",
-                rusqlite::params![username, token_hash, id],
+                rusqlite::params![username, &token_hash[..], id],
             )?;
             (tx.last_insert_rowid(), true, Some(token))
         }

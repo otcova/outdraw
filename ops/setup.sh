@@ -131,7 +131,14 @@ sudo chmod 0770 /opt/outdraw/data /opt/outdraw/backups
 sudo install -m 0644 "${REMOTE_TMP}/outdraw.service" /etc/systemd/system/outdraw.service
 CADDY_RENDERED="$(mktemp)"
 ENV_RENDERED="$(mktemp)"
-trap 'rm -f "$CADDY_RENDERED" "$ENV_RENDERED"' EXIT
+SUDOERS_TMP=""
+cleanup_temps() {
+    rm -f "$CADDY_RENDERED" "$ENV_RENDERED"
+    if [[ -n "${SUDOERS_TMP:-}" ]]; then
+        rm -f "$SUDOERS_TMP"
+    fi
+}
+trap cleanup_temps EXIT
 sed -e "s|__OUTDRAW_DOMAIN__|${OUTDRAW_DOMAIN}|g" "${REMOTE_TMP}/Caddyfile" > "$CADDY_RENDERED"
 sed -e "s|__FRONTEND_URL__|${OUTDRAW_FRONTEND_URL}|g" "${REMOTE_TMP}/outdraw.env.example" > "$ENV_RENDERED"
 sudo install -m 0644 "$CADDY_RENDERED" /etc/caddy/Caddyfile
@@ -148,7 +155,6 @@ sudo chmod 0600 /opt/outdraw/outdraw.env
 
 SYSTEMCTL="$(command -v systemctl)"
 SUDOERS_TMP="$(mktemp)"
-trap 'rm -f "${SUDOERS_TMP}"' EXIT
 printf '%s ALL=(root) NOPASSWD: %s restart outdraw, %s status outdraw, %s is-active outdraw, %s is-active --quiet outdraw\n' \
     "$REMOTE_USER" "$SYSTEMCTL" "$SYSTEMCTL" "$SYSTEMCTL" "$SYSTEMCTL" \
     > "$SUDOERS_TMP"
@@ -168,7 +174,7 @@ if [[ -n "$DUCKDNS_TOKEN" ]]; then
         'sudo install -d -m 0755 /etc/cron.d && sudo tee /etc/cron.d/outdraw-duckdns >/dev/null && sudo chmod 0644 /etc/cron.d/outdraw-duckdns'
     ssh "$HOST" 'sudo systemctl enable --now cron >/dev/null 2>&1 || true'
 else
-    cat <<'EOF'
+    cat <<EOF
 DuckDNS was not configured. Add this line with `crontab -e` if needed:
 */5 * * * * curl -fsS 'https://www.duckdns.org/update?domains=${DUCKDNS_SUBDOMAIN}&token=YOUR_DUCKDNS_TOKEN&ip=' >/dev/null
 EOF

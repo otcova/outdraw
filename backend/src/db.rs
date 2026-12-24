@@ -10,7 +10,7 @@ const SCHEMA_V1: &str = r#"
 CREATE TABLE players (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     username           TEXT NOT NULL UNIQUE CHECK (length(username) BETWEEN 1 AND 64),
-    token_hash         TEXT NOT NULL UNIQUE,
+    token_hash         BLOB NOT NULL UNIQUE CHECK (length(token_hash) = 32),
     is_root            INTEGER NOT NULL DEFAULT 0 CHECK (is_root IN (0, 1)),
     created_by_game_id INTEGER REFERENCES games(id) ON DELETE SET NULL
 );
@@ -21,7 +21,7 @@ CREATE TABLE games (
     host_player_id INTEGER NOT NULL REFERENCES players(id),
     revision       INTEGER NOT NULL DEFAULT 0,
     show_erased_strokes INTEGER NOT NULL DEFAULT 0 CHECK (show_erased_strokes IN (0, 1)),
-    share_token    TEXT NOT NULL UNIQUE,
+    share_token    BLOB NOT NULL UNIQUE CHECK (length(share_token) = 16),
     created_at     INTEGER NOT NULL,
     truncation_floor_rev INTEGER NOT NULL DEFAULT 0,
     truncation_floor_seq INTEGER NOT NULL DEFAULT -1
