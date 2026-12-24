@@ -1,4 +1,4 @@
-import { el } from './utils';
+import { configureDialog, el, focusFirstIn, restoreFocus } from './utils';
 
 export interface ConfirmDialogOptions {
   title: string;
@@ -12,8 +12,10 @@ export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
   return new Promise((resolve) => {
     const overlay = el('div', 'modal-overlay confirm-overlay');
     const card = el('div', 'modal-card modal-card-small');
+    card.tabIndex = -1;
     const head = el('div', 'modal-head');
-    head.appendChild(el('h2', 'modal-title', options.title));
+    const titleEl = el('h2', 'modal-title', options.title);
+    head.appendChild(titleEl);
 
     const body = el('div', 'modal-body');
     body.appendChild(el('p', 'confirm-message', options.message));
@@ -37,6 +39,8 @@ export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
     card.appendChild(head);
     card.appendChild(body);
     overlay.appendChild(card);
+    configureDialog(card, titleEl, overlay);
+    const previousFocus = document.activeElement;
 
     let settled = false;
     const finish = (value: boolean) => {
@@ -44,6 +48,7 @@ export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
       settled = true;
       window.removeEventListener('keydown', onKey, true);
       overlay.remove();
+      restoreFocus(previousFocus);
       resolve(value);
     };
     const onKey = (e: KeyboardEvent) => {
@@ -61,6 +66,8 @@ export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
     window.addEventListener('keydown', onKey, true);
 
     document.body.appendChild(overlay);
-    window.setTimeout(() => cancelBtn.focus(), 0);
+    window.setTimeout(() => {
+      focusFirstIn(card);
+    }, 0);
   });
 }

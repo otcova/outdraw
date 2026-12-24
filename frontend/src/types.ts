@@ -25,7 +25,7 @@ export interface Stroke {
 
 export interface Action {
   seq: number;
-  kind: 0 | 1;
+  kind: 0 | 1 | 2;
   payload: Uint8Array;
   stroke?: Stroke;
   targetSeq?: number;
@@ -62,7 +62,6 @@ export interface GameMeta {
   role: 'painter' | 'spectator';
   is_host: boolean;
   revision: number;
-  last_undo_rev: number;
   show_erased_strokes: boolean;
   share_token: string;
   members: MemberInfo[];
@@ -99,7 +98,6 @@ export interface PlayerListItem {
   id: number;
   username: string;
   is_root: boolean;
-  secret_token: string;
 }
 
 export interface GameListItem {
@@ -120,7 +118,7 @@ export interface ToolState {
 }
 
 export function actionToKindAndPayload(
-  kind: 0 | 1,
+  kind: 0 | 1 | 2,
   payload: Uint8Array,
 ): Uint8Array {
   const out = new Uint8Array(1 + payload.length);

@@ -1,5 +1,17 @@
 # Outdraw Technical Report
 
+> **Current implementation update (post-backlog).** Several details in the historical sections below are superseded by the current code and `AGENTS.md`:
+>
+> - **Schema v1 (`PRAGMA user_version = 1`):** no `last_undo_rev` or plaintext player tokens; `players.token_hash`, `truncations`, `actions.group_id`, and the truncation watermark columns are built into the clean baseline; read-only reader pool + single writer; ETag support on `/actions`.
+> - **Tokens & realtime:** player tokens are SHA-256 hashed and returned only once on creation/rotation; URLs use `/#<token>` with legacy `?` rewrite in the client. WebSockets authenticate with single-use 30s tickets from `POST /api/ws-ticket` / `POST /api/shares/{token}/ws-ticket`; events are scoped by game/player, revisioned, heartbeated, capped, and cancel sockets on token rotation.
+> - **Actions:** stroke kind `2` adds zoom-aware `delta_exp: i8` (`2^delta_exp`, clamp `[-16, 8]`); batch action endpoint commits selection transforms atomically with `group_id`; undo records precise truncations and group undo removes all batch rows.
+> - **Backend safety/ops:** compact binary validation (pen/base width/finite origin/target exists-stroke), auth before payload parsing, open-frame removal/demotion conflicts, spectator-host reopen protection, empty force-finish deletion, per-token/list secrecy, scoped CORS from `CORS_ORIGINS`, 16KB/512KB/1MB body limits, rate limiting, sanitized DB errors, tracing, graceful shutdown, deep `/health`, root `/api/admin/status`.
+> - **Backups:** 3-slot compressed gzip rotation (`latest`/`mid`/`old`, 5-day maturity) plus untouched `pre-migration`, `VACUUM INTO` + `quick_check` + atomic 0600 writes, daily `PRAGMA optimize`/`wal_checkpoint(PASSIVE)`.
+> - **Frontend:** lazy IntersectionObserver mural with culling and PNG/SVG export; cached Path2D/sampled engine with static layer and tiled dot grid; coalesced pointer input, palm rejection, coarse selection handles, vector-first eyedropper; in-memory idempotent outbox with retries/Retry-Discard banner and serialized smart erase; reconnect/backoff/visibility resync; modal accessibility/focus traps, history views, beforeunload guard, reduced-motion playback, recenter/fit (`F`/`0`), frame scrubber; modular docs/archive layout.
+> - **Deployment:** `ops/` is parameterized via `OUTDRAW_DOMAIN`, `OUTDRAW_FRONTEND_URL`, `OUTDRAW_SSH_HOST`, and `PUBLIC_API_URL`; systemd/Caddy hardened with security headers.
+>
+> Where this note conflicts with older prose below, this note and `AGENTS.md` are authoritative.
+
 **Status:** current implementation  
 **Last updated:** 2026-12-22  
 **Scope:** backend, data model, protocol, frontend runtime, deployment, testing, and operational limits. Visual design and component-level UI styling are intentionally out of scope.
@@ -33,7 +45,7 @@ Outdraw is a single-page collaborative turn-based vector drawing application. Th
 
 The key design choices are:
 
-- **Capability URLs instead of accounts.** Every player has a 22-character Base64URL secret token in `/?<token>`. A separate 22-character share token provides read-only spectator access. There are no passwords, cookies, or login sessions.
+- **Capability URLs instead of accounts.** Every player has a 22-character Base64URL secret token in `/#<token>`. A separate 22-character share token provides read-only spectator access. There are no passwords, cookies, or login sessions.
 - **One open drawing at a time per game.** A frame acts as the turn lock. Only its author, or a host/root acting through an explicit administrative flow, can write to it.
 - **Binary action storage and transfer.** Strokes and erases are stored as compact SQLite `BLOB`s, not JSON and not per-point rows. The `/actions` endpoint returns a binary stream.
 - **Optimistic client writes with server reconciliation.** The client applies strokes locally, queues writes in a FIFO outbox, and reconciles against the server's sequence numbers and revision counters.
@@ -304,7 +316,7 @@ Two kinds of tokens exist:
 - **Player token:** stored in `players.secret_token`; authorizes player APIs and WebSocket connections.
 - **Game share token:** stored in `games.share_token`; authorizes public read-only meta/actions and a spectator WebSocket.
 
-The frontend expects the token in the URL query string: `/?<token>`. The root bootstrap command prints both a local URL and the GitHub Pages URL.
+The frontend expects the token in the URL query string: `/#<token>`. The root bootstrap command prints both a local URL and the GitHub Pages URL.
 
 ### 5.2 Bearer authentication
 
@@ -375,11 +387,11 @@ Important details:
 ```
 
 - CORS is restricted to:
-  - `https://otcova.github.io`
+  - `configured via CORS_ORIGINS`
   - `http://localhost:*`
   - `http://127.0.0.1:*`
   - `http://localhost` and `http://127.0.0.1`
-  - `http://192.168.0.29:*`
+  - `removed (no hardcoded LAN origins)`
 - Allowed methods: `GET`, `POST`, `PATCH`, `DELETE`, `OPTIONS`.
 - Allowed request headers: `Authorization`, `Content-Type`, `Accept`.
 - Responses are compressed by `tower-http` when the client supports it.
@@ -763,7 +775,7 @@ When the condition clears, the client sets `syncQueued` and requests sync again.
 5. If the share lookup succeeds, creates a share-mode API client and opens a read-only `GameView`.
 6. If neither succeeds, renders the landing page with a friendly error.
 
-Token changes use `history.replaceState`, so the URL remains `/?<token>` without a full navigation. Share mode uses `me = { id: -1, username: "Guest", ... }` and never offers settings or write actions.
+Token changes use `history.replaceState`, so the URL remains `/#<token>` without a full navigation. Share mode uses `me = { id: -1, username: "Guest", ... }` and never offers settings or write actions.
 
 ### 10.2 API client
 
@@ -922,7 +934,7 @@ The frontend is built locally and published to the `gh-pages` branch with `ops/d
 
 Two-step deployment:
 
-1. Run `./ops/deploy-frontend.sh` from a checkout with an `origin` remote. Set `PUBLIC_API_URL=https://api.example.com` to override the default backend URL (`https://otcova.duckdns.org`).
+1. Run `./ops/deploy-frontend.sh` from a checkout with an `origin` remote. Set `PUBLIC_API_URL=https://api.example.com` to override the default backend URL (`http://localhost:8080` (or configured PUBLIC_API_URL)).
 2. One-time GitHub setup: **Settings > Pages > Build and deployment > Source: Deploy from a branch > `gh-pages` > `/ (root)`**.
 
 The script:
@@ -936,11 +948,11 @@ The script:
 Deployed URL shape:
 
 ```text
-https://otcova.github.io/outdraw/?<player-token>
-https://otcova.github.io/outdraw/?<share-token>
+configured via CORS_ORIGINS/outdraw/?<player-token>
+configured via CORS_ORIGINS/outdraw/?<share-token>
 ```
 
-Relative assets (`./static/...`, `favicon.svg`) make the build independent of the `/outdraw/` path. The backend CORS allowlist already includes `https://otcova.github.io`.
+Relative assets (`./static/...`, `favicon.svg`) make the build independent of the `/outdraw/` path. The backend CORS allowlist already includes `configured via CORS_ORIGINS`.
 
 ### 11.3 Backend hosting
 
@@ -972,7 +984,7 @@ DB_PATH=/opt/outdraw/data/outdraw.db
 BACKUP_DIR=/opt/outdraw/backups
 ```
 
-Caddy terminates TLS for `otcova.duckdns.org` and proxies to `127.0.0.1:8080`. CORS remains configured only in the Rust backend; adding CORS headers in Caddy would duplicate them.
+Caddy terminates TLS for `OUTDRAW_DOMAIN` and proxies to `127.0.0.1:8080`. CORS remains configured only in the Rust backend; adding CORS headers in Caddy would duplicate them.
 
 Initial root bootstrap after the first deploy:
 

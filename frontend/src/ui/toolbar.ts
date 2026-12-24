@@ -806,12 +806,14 @@ export class Toolbar {
     this.renderCustomColors();
     this.colorPopover.style.display = '';
     this.colorBtn.classList.add('active');
+    this.colorBtn.setAttribute('aria-expanded', 'true');
     this.syncSwatchSelection();
   }
 
   closePalette(): void {
     this.colorPopover.style.display = 'none';
     this.colorBtn.classList.remove('active');
+    this.colorBtn.setAttribute('aria-expanded', 'false');
   }
 
   private openSizePalette(): void {
@@ -820,12 +822,14 @@ export class Toolbar {
     this.sizeTypingBuffer = '';
     this.sizePopover.style.display = '';
     this.sizeBtn.classList.add('active');
+    this.sizeBtn.setAttribute('aria-expanded', 'true');
     this.syncSizeUI();
   }
 
   private closeSizePalette(): void {
     this.sizePopover.style.display = 'none';
     this.sizeBtn.classList.remove('active');
+    this.sizeBtn.setAttribute('aria-expanded', 'false');
     this.sizeTypingBuffer = null;
   }
 
@@ -962,6 +966,10 @@ export class Toolbar {
     this.penBtn.classList.toggle('active', this.tool.mode === 'pen');
     this.eraserBtn.classList.toggle('active', this.tool.mode === 'eraser');
     this.eyedropperBtn.classList.toggle('active', this.tool.mode === 'picker');
+    this.selectBtn.setAttribute('aria-pressed', String(this.tool.mode === 'select'));
+    this.penBtn.setAttribute('aria-pressed', String(this.tool.mode === 'pen'));
+    this.eraserBtn.setAttribute('aria-pressed', String(this.tool.mode === 'eraser'));
+    this.eyedropperBtn.setAttribute('aria-pressed', String(this.tool.mode === 'picker'));
 
     this.selectBtn.title = this.withShortcut('Select', 'select');
     this.penBtn.title = this.withShortcut('Pen', 'pen');
@@ -1016,12 +1024,32 @@ export class Toolbar {
     this.backBtn.disabled = state.cameraDisabled;
   }
 
-  setWarning(message: string | null): void {
-    if (message) {
-      this.warning.textContent = message;
-      this.warning.style.display = '';
-    } else {
+  setWarning(
+    message: string | null,
+    actions?: { retry?: () => void; discard?: () => void },
+  ): void {
+    if (!message) {
       this.warning.style.display = 'none';
+      return;
     }
+    this.warning.innerHTML = '';
+    this.warning.appendChild(el('span', 'warning-message', message));
+    if (actions?.retry || actions?.discard) {
+      const row = el('span', 'warning-actions');
+      if (actions.retry) {
+        const retry = el('button', 'warning-action-btn', 'Retry');
+        retry.type = 'button';
+        retry.addEventListener('click', actions.retry);
+        row.appendChild(retry);
+      }
+      if (actions.discard) {
+        const discard = el('button', 'warning-action-btn', 'Discard');
+        discard.type = 'button';
+        discard.addEventListener('click', actions.discard);
+        row.appendChild(discard);
+      }
+      this.warning.appendChild(row);
+    }
+    this.warning.style.display = '';
   }
 }

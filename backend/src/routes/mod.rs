@@ -17,12 +17,10 @@ use serde_json::json;
 use crate::AppState;
 
 async fn health(State(state): State<AppState>) -> Response {
-    let result = state
-        .read()
-        .and_then(|conn| {
-            conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
-                .map_err(crate::error::ApiError::from)
-        });
+    let result = state.read().and_then(|conn| {
+        conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
+            .map_err(crate::error::ApiError::from)
+    });
     match result {
         Ok(_) => (StatusCode::OK, "ok").into_response(),
         Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "unhealthy").into_response(),
@@ -131,10 +129,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/shares/{token}/meta", get(drawing::share_meta))
         .route("/api/shares/{token}/actions", get(drawing::share_actions))
         .route("/api/games/{id}/meta", get(drawing::meta))
-        .route(
-            "/api/games/{id}/undo",
-            post(drawing::undo),
-        )
+        .route("/api/games/{id}/undo", post(drawing::undo))
         .route("/api/games/{id}/frames/start", post(drawing::start_frame))
         .route("/api/games/{id}/frames/finish", post(drawing::finish_frame))
         .route("/api/games/{id}/frames/reopen", post(drawing::reopen_frame))

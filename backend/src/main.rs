@@ -149,11 +149,7 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let cors_list = parse_cors_origins(
-        cors_origins
-            .as_deref()
-            .unwrap_or(DEFAULT_CORS_ORIGINS),
-    );
+    let cors_list = parse_cors_origins(cors_origins.as_deref().unwrap_or(DEFAULT_CORS_ORIGINS));
 
     if backup_pre_migration {
         let backup_target = backup_dir

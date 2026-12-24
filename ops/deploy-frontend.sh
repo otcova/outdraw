@@ -7,7 +7,7 @@
 #   PUBLIC_API_URL=https://example.com ./ops/deploy-frontend.sh
 set -euo pipefail
 
-API_URL="${PUBLIC_API_URL:-https://otcova.duckdns.org}"
+API_URL="${PUBLIC_API_URL:-http://localhost:8080}"
 BRANCH="gh-pages"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 

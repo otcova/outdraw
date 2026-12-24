@@ -45,8 +45,21 @@ function buildSmoothRuns(pts: StrokePoint[]): Array<[number, number]> {
   return runs.filter(([from, to]) => to > from);
 }
 
+interface PathTarget {
+  moveTo(x: number, y: number): void;
+  lineTo(x: number, y: number): void;
+  bezierCurveTo(
+    cp1x: number,
+    cp1y: number,
+    cp2x: number,
+    cp2y: number,
+    x: number,
+    y: number,
+  ): void;
+}
+
 function traceSmoothRun(
-  ctx: CanvasRenderingContext2D,
+  ctx: PathTarget,
   pts: StrokePoint[],
   start: number,
   end: number,
@@ -73,7 +86,7 @@ function traceSmoothRun(
  * emitted as cubic Béziers and resets at intentional corner points.
  */
 function traceSmoothPath(
-  ctx: CanvasRenderingContext2D,
+  ctx: PathTarget,
   pts: StrokePoint[],
 ): void {
   if (pts.length < 2) return;
@@ -130,39 +143,65 @@ function sampleSmoothStroke(pts: StrokePoint[]): StrokePoint[] {
   return out;
 }
 
+interface CapsuleSegment {
+  ax: number;
+  ay: number;
+  bx: number;
+  by: number;
+  width: number;
+}
+
+const strokePathCache = new WeakMap<Stroke, Path2D>();
+const strokeCapsuleCache = new WeakMap<Stroke, CapsuleSegment[]>();
+
 function drawVariableStroke(
   ctx: CanvasRenderingContext2D,
   stroke: Stroke,
 ): void {
-  const sampled = sampleSmoothStroke(stroke.points);
-  if (sampled.length === 0) return;
+  let segments = strokeCapsuleCache.get(stroke);
+  if (!segments) {
+    const sampled = sampleSmoothStroke(stroke.points);
+    segments = [];
+    if (sampled.length === 1) {
+      const s = sampled[0];
+      segments.push({
+        ax: s.x,
+        ay: s.y,
+        bx: s.x,
+        by: s.y,
+        width: Math.max(0.4, (stroke.baseWidth * s.widthScale) / 64),
+      });
+    }
+    for (let i = 1; i < sampled.length; i++) {
+      const a = sampled[i - 1];
+      const b = sampled[i];
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 0.0001) continue;
+      const wa = (stroke.baseWidth * a.widthScale) / 128;
+      const wb = (stroke.baseWidth * b.widthScale) / 128;
+      segments.push({
+        ax: a.x,
+        ay: a.y,
+        bx: b.x,
+        by: b.y,
+        width: Math.max(0.25, (wa + wb) / 2),
+      });
+    }
+    strokeCapsuleCache.set(stroke, segments);
+  }
+  if (segments.length === 0) return;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  if (sampled.length === 1) {
-    const radius = Math.max(
-      0.2,
-      (stroke.baseWidth * sampled[0].widthScale) / 128 / 2,
-    );
+  for (const seg of segments) {
+    ctx.lineWidth = seg.width;
     ctx.beginPath();
-    ctx.arc(sampled[0].x, sampled[0].y, radius, 0, Math.PI * 2);
-    ctx.fill();
-    return;
-  }
-
-  // Stamp densely sampled capsule segments. Round caps at every sample make
-  // corners round as well and avoid the self-intersection artifacts a filled
-  // variable-width outline can produce at sharp high-width corners.
-  for (let i = 1; i < sampled.length; i++) {
-    const a = sampled[i - 1];
-    const b = sampled[i];
-    if (Math.hypot(b.x - a.x, b.y - a.y) < 0.0001) continue;
-    const wa = (stroke.baseWidth * a.widthScale) / 128;
-    const wb = (stroke.baseWidth * b.widthScale) / 128;
-    ctx.lineWidth = Math.max(0.25, (wa + wb) / 2);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+    if (seg.ax === seg.bx && seg.ay === seg.by) {
+      ctx.arc(seg.ax, seg.ay, seg.width / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.moveTo(seg.ax, seg.ay);
+      ctx.lineTo(seg.bx, seg.by);
+      ctx.stroke();
+    }
   }
 }
 
@@ -183,9 +222,13 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void 
       ctx.fill();
       return;
     }
-    ctx.beginPath();
-    traceSmoothPath(ctx, pts);
-    ctx.stroke();
+    let path = strokePathCache.get(stroke);
+    if (!path) {
+      path = new Path2D();
+      traceSmoothPath(path, pts);
+      strokePathCache.set(stroke, path);
+    }
+    ctx.stroke(path);
     return;
   }
 
@@ -199,11 +242,21 @@ export class CanvasEngine {
   width = 1;
   height = 1;
   dpr = 1;
+  onCameraChange?: () => void;
 
+  private staticCanvas: HTMLCanvasElement;
+  private staticCtx: CanvasRenderingContext2D;
+  private staticDirty = true;
   private strokes: Stroke[] = [];
   private preview: Stroke | null = null;
   private selectionBounds: [number, number, number, number] | null = null;
   private marqueeBounds: [number, number, number, number] | null = null;
+  private hoverCursor: {
+    x: number;
+    y: number;
+    radius: number;
+    erase: boolean;
+  } | null = null;
   private rafId = 0;
   private resizeObserver: ResizeObserver;
 
@@ -212,6 +265,10 @@ export class CanvasEngine {
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('2D canvas context unavailable');
     this.ctx = ctx;
+    this.staticCanvas = document.createElement('canvas');
+    const staticCtx = this.staticCanvas.getContext('2d');
+    if (!staticCtx) throw new Error('2D canvas context unavailable');
+    this.staticCtx = staticCtx;
     this.resizeObserver = new ResizeObserver(() => {
       this.resize();
       this.invalidate();
@@ -235,6 +292,9 @@ export class CanvasEngine {
     const bh = Math.max(1, Math.floor(this.height * this.dpr));
     if (this.canvas.width !== bw) this.canvas.width = bw;
     if (this.canvas.height !== bh) this.canvas.height = bh;
+    if (this.staticCanvas.width !== bw) this.staticCanvas.width = bw;
+    if (this.staticCanvas.height !== bh) this.staticCanvas.height = bh;
+    this.staticDirty = true;
   }
 
   destroy(): void {
@@ -245,11 +305,14 @@ export class CanvasEngine {
 
   setCamera(camera: Camera): void {
     this.camera = { ...camera };
+    this.staticDirty = true;
+    this.onCameraChange?.();
     this.invalidate();
   }
 
   setStrokes(strokes: Stroke[]): void {
     this.strokes = strokes;
+    this.staticDirty = true;
     this.invalidate();
   }
 
@@ -276,7 +339,14 @@ export class CanvasEngine {
     this.invalidate();
   }
 
-  /** Sample the rendered canvas near a screen point for the eyedropper tool. */
+  setHoverCursor(
+    cursor: { x: number; y: number; radius: number; erase: boolean } | null,
+  ): void {
+    this.hoverCursor = cursor;
+    this.invalidate();
+  }
+
+  /** Sample the rendered canvas near a screen point for the eyedropper fallback. */
   sampleColor(sx: number, sy: number): RGBA | null {
     const cx = Math.round(sx * this.dpr);
     const cy = Math.round(sy * this.dpr);
@@ -343,7 +413,7 @@ export class CanvasEngine {
   }
 
   private drawDotGrid(): void {
-    const ctx = this.ctx;
+    const ctx = this.staticCtx;
     const zoom = this.camera.zoom;
     const targetStep = 26 / zoom;
     const pow = Math.pow(10, Math.floor(Math.log10(targetStep)));
@@ -357,21 +427,88 @@ export class CanvasEngine {
     const halfW = this.width / 2 / zoom;
     const halfH = this.height / 2 / zoom;
     const left = this.camera.x - halfW;
-    const right = this.camera.x + halfW;
     const top = this.camera.y - halfH;
-    const bottom = this.camera.y + halfH;
+    const dpr = this.dpr;
+    const spacing = Math.max(2, Math.round(step * zoom * dpr));
+    const dot = Math.max(1, Math.round(dpr));
+    const tile = document.createElement('canvas');
+    tile.width = spacing;
+    tile.height = spacing;
+    const tileCtx = tile.getContext('2d');
+    if (tileCtx) {
+      tileCtx.fillStyle = 'rgba(110, 103, 88, 0.16)';
+      tileCtx.fillRect(
+        (spacing - dot) / 2,
+        (spacing - dot) / 2,
+        dot,
+        dot,
+      );
+      const pattern = ctx.createPattern(tile, 'repeat');
+      if (pattern) {
+        const startXWorld = Math.floor(left / step) * step;
+        const startYWorld = Math.floor(top / step) * step;
+        const firstSX =
+          ((startXWorld - this.camera.x) * zoom + this.width / 2) * dpr;
+        const firstSY =
+          ((startYWorld - this.camera.y) * zoom + this.height / 2) * dpr;
+        const ox = ((firstSX - spacing / 2) % spacing + spacing) % spacing;
+        const oy = ((firstSY - spacing / 2) % spacing + spacing) % spacing;
+        try {
+          pattern.setTransform(new DOMMatrix([1, 0, 0, 1, ox, oy]));
+        } catch {
+          // Older browsers: leave unaligned tile.
+        }
+        ctx.fillStyle = pattern;
+        ctx.fillRect(0, 0, this.staticCanvas.width, this.staticCanvas.height);
+        return;
+      }
+    }
+    // Fallback: one path for all dots.
+    const path = new Path2D();
     const startX = Math.floor(left / step) * step;
     const startY = Math.floor(top / step) * step;
-    const dpr = this.dpr;
-    const dot = Math.max(1, Math.round(dpr));
-    ctx.fillStyle = 'rgba(110, 103, 88, 0.16)';
+    const right = this.camera.x + halfW;
+    const bottom = this.camera.y + halfH;
     for (let wx = startX; wx <= right; wx += step) {
       const sx = ((wx - this.camera.x) * zoom + this.width / 2) * dpr;
       for (let wy = startY; wy <= bottom; wy += step) {
         const sy = ((wy - this.camera.y) * zoom + this.height / 2) * dpr;
-        ctx.fillRect(sx - dot / 2, sy - dot / 2, dot, dot);
+        path.rect(sx - dot / 2, sy - dot / 2, dot, dot);
       }
     }
+    ctx.fillStyle = 'rgba(110, 103, 88, 0.16)';
+    ctx.fill(path);
+  }
+
+  private renderStatic(): void {
+    const ctx = this.staticCtx;
+    const dpr = this.dpr;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#fbfaf6';
+    ctx.fillRect(0, 0, this.staticCanvas.width, this.staticCanvas.height);
+    this.drawDotGrid();
+
+    const zoom = this.camera.zoom;
+    ctx.setTransform(
+      zoom * dpr,
+      0,
+      0,
+      zoom * dpr,
+      (-this.camera.x * zoom + this.width / 2) * dpr,
+      (-this.camera.y * zoom + this.height / 2) * dpr,
+    );
+    const left = this.camera.x - this.width / 2 / zoom;
+    const right = this.camera.x + this.width / 2 / zoom;
+    const top = this.camera.y - this.height / 2 / zoom;
+    const bottom = this.camera.y + this.height / 2 / zoom;
+    for (const stroke of this.strokes) {
+      const [minX, minY, maxX, maxY] = stroke.bbox;
+      if (maxX < left || minX > right || maxY < top || minY > bottom) {
+        continue;
+      }
+      drawStroke(ctx, stroke);
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   private drawMarqueeOverlay(): void {
@@ -424,7 +561,6 @@ export class CanvasEngine {
       ctx.strokeRect(cx - hs, cy - hs, hs * 2, hs * 2);
     }
 
-    // Rotation handle above the top-center of the selection.
     const rx = minX + w / 2;
     const ry = minY - 28 * inv;
     ctx.beginPath();
@@ -436,20 +572,54 @@ export class CanvasEngine {
     ctx.fillStyle = '#fff';
     ctx.fill();
     ctx.stroke();
-    // Small circular arrow hint.
     ctx.beginPath();
     ctx.arc(rx, ry, 2.6 * inv, -Math.PI * 0.85, Math.PI * 0.95);
     ctx.stroke();
     ctx.restore();
   }
 
+  private drawHoverOverlay(): void {
+    const cursor = this.hoverCursor;
+    if (!cursor) return;
+    const ctx = this.ctx;
+    const dpr = this.dpr;
+    const sx = (cursor.x - this.camera.x) * this.camera.zoom + this.width / 2;
+    const sy = (cursor.y - this.camera.y) * this.camera.zoom + this.height / 2;
+    const radius = Math.min(
+      160,
+      Math.max(3, cursor.radius * this.camera.zoom),
+    );
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+    ctx.fillStyle = cursor.erase
+      ? 'rgba(220, 38, 38, 0.08)'
+      : 'rgba(37, 99, 235, 0.06)';
+    ctx.fill();
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = cursor.erase ? '#dc2626' : '#1f2937';
+    ctx.stroke();
+    if (!cursor.erase) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, 1.25, 0, Math.PI * 2);
+      ctx.fillStyle = '#1f2937';
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   render(): void {
+    if (this.staticDirty) {
+      this.renderStatic();
+      this.staticDirty = false;
+    }
     const ctx = this.ctx;
     const dpr = this.dpr;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#fbfaf6';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    this.drawDotGrid();
+    ctx.globalAlpha = 1;
+    ctx.drawImage(this.staticCanvas, 0, 0);
 
     const zoom = this.camera.zoom;
     ctx.setTransform(
@@ -460,19 +630,6 @@ export class CanvasEngine {
       (-this.camera.x * zoom + this.width / 2) * dpr,
       (-this.camera.y * zoom + this.height / 2) * dpr,
     );
-
-    const left = this.camera.x - this.width / 2 / zoom;
-    const right = this.camera.x + this.width / 2 / zoom;
-    const top = this.camera.y - this.height / 2 / zoom;
-    const bottom = this.camera.y + this.height / 2 / zoom;
-
-    for (const stroke of this.strokes) {
-      const [minX, minY, maxX, maxY] = stroke.bbox;
-      if (maxX < left || minX > right || maxY < top || minY > bottom) {
-        continue;
-      }
-      drawStroke(ctx, stroke);
-    }
     if (this.preview) {
       ctx.globalAlpha = 0.92;
       drawStroke(ctx, this.preview);
@@ -480,6 +637,7 @@ export class CanvasEngine {
     }
     this.drawMarqueeOverlay();
     this.drawSelectionOverlay();
+    this.drawHoverOverlay();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 }

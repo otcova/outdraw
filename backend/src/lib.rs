@@ -30,7 +30,8 @@ use crate::backup::{BackupStatus, SharedBackupStatus};
 use crate::error::ApiError;
 
 pub const MAX_WS_CONNECTIONS: usize = 512;
-pub const DEFAULT_CORS_ORIGINS: &str = "http://localhost,http://localhost:*,http://127.0.0.1,http://127.0.0.1:*";
+pub const DEFAULT_CORS_ORIGINS: &str =
+    "http://localhost,http://localhost:*,http://127.0.0.1,http://127.0.0.1:*";
 
 /// Read-only connections are pooled independently from the single writer.
 pub struct Db {
@@ -247,11 +248,7 @@ impl AppState {
         broadcast::channel(1).1
     }
 
-    fn send_scoped(
-        map: &RwLock<HashMap<i64, broadcast::Sender<String>>>,
-        key: i64,
-        message: &str,
-    ) {
+    fn send_scoped(map: &RwLock<HashMap<i64, broadcast::Sender<String>>>, key: i64, message: &str) {
         if let Ok(mut channels) = map.write() {
             if let Some(tx) = channels.get(&key) {
                 let _ = tx.send(message.to_string());
@@ -347,11 +344,11 @@ impl AppState {
     // ---------------------------------------------------------- ws registry
 
     pub fn try_acquire_ws_slot(&self) -> Option<WsSlot> {
-        let previous = self.active_ws.try_update(
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-            |count| (count < MAX_WS_CONNECTIONS).then_some(count + 1),
-        );
+        let previous = self
+            .active_ws
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                (count < MAX_WS_CONNECTIONS).then_some(count + 1)
+            });
         previous.ok().map(|_| WsSlot {
             active: self.active_ws.clone(),
         })
@@ -506,7 +503,12 @@ pub fn build_app(state: AppState) -> Router {
             Method::DELETE,
             Method::OPTIONS,
         ])
-        .allow_headers([AUTHORIZATION, CONTENT_TYPE, ACCEPT]);
+        .allow_headers([
+            AUTHORIZATION,
+            CONTENT_TYPE,
+            ACCEPT,
+            axum::http::HeaderName::from_static("idempotency-key"),
+        ]);
 
     let trace = TraceLayer::new_for_http()
         .make_span_with(|req: &axum::http::Request<axum::body::Body>| {
@@ -561,10 +563,7 @@ pub fn init_root(conn: &Connection, username: &str) -> Result<(i64, String, bool
 }
 
 pub fn status_error(status: StatusCode, error: &str) -> impl axum::response::IntoResponse {
-    (
-        status,
-        axum::Json(json!({ "error": error })),
-    )
+    (status, axum::Json(json!({ "error": error })))
 }
 
 pub fn admin_db_sizes(db_path: Option<&Path>) -> Value {

@@ -139,9 +139,8 @@ pub async fn patch_game(
 
     if let Some(title) = req.title {
         let trimmed = validate_title(&title)?;
-        let current: String = tx.query_row("SELECT title FROM games WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })?;
+        let current: String =
+            tx.query_row("SELECT title FROM games WHERE id = ?1", [id], |r| r.get(0))?;
         if trimmed != current {
             tx.execute(
                 "UPDATE games SET title = ?1 WHERE id = ?2",
@@ -469,11 +468,10 @@ pub async fn accept_invitation(
             ))
         }
     }
-    let current_revision: i64 = tx.query_row(
-        "SELECT revision FROM games WHERE id = ?1",
-        [id],
-        |r| r.get::<_, i64>(0),
-    )?;
+    let current_revision: i64 =
+        tx.query_row("SELECT revision FROM games WHERE id = ?1", [id], |r| {
+            r.get::<_, i64>(0)
+        })?;
     let new_revision = current_revision + 1;
     tx.execute(
         "UPDATE games SET revision = ?1 WHERE id = ?2",
@@ -515,11 +513,10 @@ pub async fn decline_invitation(
             ))
         }
     }
-    let current_revision: i64 = tx.query_row(
-        "SELECT revision FROM games WHERE id = ?1",
-        [id],
-        |r| r.get::<_, i64>(0),
-    )?;
+    let current_revision: i64 =
+        tx.query_row("SELECT revision FROM games WHERE id = ?1", [id], |r| {
+            r.get::<_, i64>(0)
+        })?;
     let new_revision = current_revision + 1;
     tx.execute(
         "UPDATE games SET revision = ?1 WHERE id = ?2",

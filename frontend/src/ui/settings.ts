@@ -1,12 +1,12 @@
 import { ApiClient, ApiError, apiErrorMessage } from '../api';
-import type { GameMeta, Me, MemberInfo } from '../types';
+import type { GameMeta, Me } from '../types';
 import { makeIconButton, setIcon } from './icons';
 import {
   buildShortcutEditor,
   type ShortcutEditorResult,
 } from './shortcuts';
 import { confirmDialog } from './confirm';
-import { bindTextInputEscape, copyText, el, playerUrl } from './utils';
+import { bindTextInputEscape, configureDialog, copyText, el, focusFirstIn, playerUrl, restoreFocus } from './utils';
 
 export interface SettingsCallbacks {
   refreshMeta(): Promise<GameMeta | null>;
@@ -40,6 +40,8 @@ export class SettingsModal {
   private createdLinks = new Map<number, string>();
   private shortcutEditor: ShortcutEditorResult | null = null;
   private titleInput: HTMLInputElement | null = null;
+  private card: HTMLDivElement;
+  private previousFocus: Element | null = null;
   private titleSaveTimer: number | null = null;
   private titleSaving = false;
   private pendingTitleSave: string | null = null;
@@ -60,8 +62,11 @@ export class SettingsModal {
     this.overlay = el('div', 'modal-overlay');
     this.overlay.style.display = 'none';
     const card = el('div', 'modal-card');
+    card.tabIndex = -1;
+    this.card = card;
     const head = el('div', 'modal-head');
-    head.appendChild(el('h2', 'modal-title', 'Game Settings'));
+    const title = el('h2', 'modal-title', 'Game Settings');
+    head.appendChild(title);
     const closeBtn = makeIconButton('close', 'Close', 18, 'icon-btn');
     closeBtn.addEventListener('click', () => this.close());
     head.appendChild(closeBtn);
@@ -81,6 +86,7 @@ export class SettingsModal {
     });
 
     window.addEventListener('keydown', this.onWindowKey);
+    configureDialog(card, title, this.overlay);
     root.appendChild(this.overlay);
     root.appendChild(this.transferOverlay);
   }
@@ -93,11 +99,16 @@ export class SettingsModal {
     this.notice = null;
     this.pendingCreate = null;
     this.createdInviteLink = null;
+    this.previousFocus = document.activeElement;
     this.overlay.style.display = '';
     this.render();
+    window.setTimeout(() => {
+      if (this.openFlag) focusFirstIn(this.card);
+    }, 0);
   }
 
   close(): void {
+    if (!this.openFlag) return;
     this.flushTitleEdit();
     this.openFlag = false;
     this.clearTitleSaveTimer();
@@ -107,6 +118,8 @@ export class SettingsModal {
     this.shortcutEditor?.destroy();
     this.shortcutEditor = null;
     this.overlay.style.display = 'none';
+    restoreFocus(this.previousFocus);
+    this.previousFocus = null;
   }
 
   isOpen(): boolean {
@@ -153,7 +166,7 @@ export class SettingsModal {
       const titleInput = el('input', 'text-input');
       titleInput.type = 'text';
       titleInput.value = meta.title;
-      titleInput.maxLength = 120;
+      titleInput.maxLength = 100;
       this.titleEscapeSync = bindTextInputEscape(titleInput).syncBaseline;
       titleInput.addEventListener('input', () => {
         this.scheduleTitleSave(titleInput.value);
@@ -349,7 +362,7 @@ export class SettingsModal {
       const nameInput = el('input', 'text-input');
       nameInput.type = 'text';
       nameInput.placeholder = 'Invite by username';
-      nameInput.maxLength = 48;
+      nameInput.maxLength = 64;
       bindTextInputEscape(nameInput);
       const roleSelect = el('select', 'select-input');
       roleSelect.innerHTML =
@@ -471,8 +484,10 @@ export class SettingsModal {
     const otherMembers = meta.members.filter((m) => !m.is_host);
     this.transferOverlay.innerHTML = '';
     const card = el('div', 'modal-card modal-card-small');
+    card.tabIndex = -1;
     const head = el('div', 'modal-head');
-    head.appendChild(el('h2', 'modal-title', 'Transfer Host'));
+    const title = el('h2', 'modal-title', 'Transfer Host');
+    head.appendChild(title);
     const closeBtn = makeIconButton('close', 'Close', 18, 'icon-btn');
     closeBtn.addEventListener('click', () => this.closeTransferModal());
     head.appendChild(closeBtn);
@@ -519,7 +534,9 @@ export class SettingsModal {
     body.appendChild(actions);
     card.appendChild(body);
     this.transferOverlay.appendChild(card);
+    configureDialog(card, title, this.transferOverlay);
     this.transferOverlay.style.display = '';
+    window.setTimeout(() => focusFirstIn(card), 0);
   }
 
   private closeTransferModal(): void {

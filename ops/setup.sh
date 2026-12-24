@@ -3,7 +3,10 @@
 # One-time Outdraw server bootstrap.
 # Run this from the repository root (or any directory) on the local machine:
 #
-#   ./ops/setup.sh <ssh-host> [duckdns-token]
+#   OUTDRAW_DOMAIN=draw.example.com OUTDRAW_FRONTEND_URL=https://app.example.com ./ops/setup.sh <ssh-host> [duckdns-token]
+#
+# Overrides: OUTDRAW_SSH_HOST, OUTDRAW_DOMAIN, OUTDRAW_FRONTEND_URL,
+#            DUCKDNS_TOKEN, DUCKDNS_SUBDOMAIN.
 #
 # The target host must be reachable with SSH and the SSH user must have sudo.
 set -euo pipefail
@@ -15,11 +18,15 @@ ENV_SRC="${SCRIPT_DIR}/outdraw.env.example"
 
 usage() {
     cat <<'EOF'
-Usage: ./ops/setup.sh <ssh-host> [duckdns-token]
+Usage: OUTDRAW_DOMAIN=draw.example.com OUTDRAW_FRONTEND_URL=https://app.example.com ./ops/setup.sh [ssh-host] [duckdns-token]
 
-  ssh-host       SSH host or alias, e.g. outdraw-srv or root@example.com
-  duckdns-token  Optional DuckDNS token. When provided, installs a
-                 dedicated /etc/cron.d entry for otcova.duckdns.org.
+  ssh-host       SSH host or alias (or OUTDRAW_SSH_HOST), e.g. root@example.com
+  duckdns-token  Optional DuckDNS token (or DUCKDNS_TOKEN). Installs a
+                 dedicated /etc/cron.d entry for DUCKDNS_SUBDOMAIN
+                 (defaults to the first label of OUTDRAW_DOMAIN).
+Environment:
+  OUTDRAW_DOMAIN        Public API DNS name (default: outdraw.example.com)
+  OUTDRAW_FRONTEND_URL  Frontend origin for CORS/links (default: https://outdraw.example.com)
 EOF
 }
 
@@ -28,13 +35,19 @@ die() {
     exit 1
 }
 
-if [[ $# -lt 1 || $# -gt 2 ]]; then
+HOST="${1:-${OUTDRAW_SSH_HOST:-}}"
+if [[ -z "$HOST" || $# -gt 2 ]]; then
     usage
     exit 2
 fi
 
-HOST="$1"
-DUCKDNS_TOKEN="${2:-}"
+DUCKDNS_TOKEN="${2:-${DUCKDNS_TOKEN:-}}"
+OUTDRAW_DOMAIN="${OUTDRAW_DOMAIN:-outdraw.example.com}"
+OUTDRAW_FRONTEND_URL="${OUTDRAW_FRONTEND_URL:-https://outdraw.example.com}"
+DUCKDNS_SUBDOMAIN="${DUCKDNS_SUBDOMAIN:-${OUTDRAW_DOMAIN%%.*}}"
+if [[ ! "$OUTDRAW_DOMAIN" =~ ^[A-Za-z0-9.-]+$ || ! "$OUTDRAW_FRONTEND_URL" =~ ^https?://[A-Za-z0-9./:_-]+$ ]]; then
+    die "OUTDRAW_DOMAIN or OUTDRAW_FRONTEND_URL contains unsupported characters"
+fi
 
 for file in "$SERVICE_SRC" "$CADDY_SRC" "$ENV_SRC"; do
     [[ -f "$file" ]] || die "missing required file: $file"
@@ -94,10 +107,12 @@ scp -q "$SERVICE_SRC" "$CADDY_SRC" "$ENV_SRC" "${HOST}:${REMOTE_TMP}/"
 
 # Create the service account, runtime directories, install canonical files,
 # configure the narrowly scoped sudoers entry, and enable the services.
-ssh "$HOST" bash -s -- "$REMOTE_USER" "$REMOTE_TMP" <<'REMOTE'
+ssh "$HOST" bash -s -- "$REMOTE_USER" "$REMOTE_TMP" "$OUTDRAW_DOMAIN" "$OUTDRAW_FRONTEND_URL" <<'REMOTE'
 set -euo pipefail
 REMOTE_USER="$1"
 REMOTE_TMP="$2"
+OUTDRAW_DOMAIN="$3"
+OUTDRAW_FRONTEND_URL="$4"
 
 if ! getent group outdraw >/dev/null 2>&1; then
     sudo groupadd --system outdraw
@@ -114,9 +129,19 @@ sudo chmod 0755 /opt/outdraw
 sudo chmod 0770 /opt/outdraw/data /opt/outdraw/backups
 
 sudo install -m 0644 "${REMOTE_TMP}/outdraw.service" /etc/systemd/system/outdraw.service
-sudo install -m 0644 "${REMOTE_TMP}/Caddyfile" /etc/caddy/Caddyfile
+CADDY_RENDERED="$(mktemp)"
+ENV_RENDERED="$(mktemp)"
+trap 'rm -f "$CADDY_RENDERED" "$ENV_RENDERED"' EXIT
+sed -e "s|__OUTDRAW_DOMAIN__|${OUTDRAW_DOMAIN}|g" "${REMOTE_TMP}/Caddyfile" > "$CADDY_RENDERED"
+sed -e "s|__FRONTEND_URL__|${OUTDRAW_FRONTEND_URL}|g" "${REMOTE_TMP}/outdraw.env.example" > "$ENV_RENDERED"
+sudo install -m 0644 "$CADDY_RENDERED" /etc/caddy/Caddyfile
+if ! command -v caddy >/dev/null 2>&1 || sudo caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+    :
+else
+    echo "warning: caddy validation reported a problem; review /etc/caddy/Caddyfile" >&2
+fi
 if [[ ! -e /opt/outdraw/outdraw.env ]]; then
-    sudo install -m 0600 "${REMOTE_TMP}/outdraw.env.example" /opt/outdraw/outdraw.env
+    sudo install -m 0600 "$ENV_RENDERED" /opt/outdraw/outdraw.env
 fi
 sudo chown root:root /opt/outdraw/outdraw.env
 sudo chmod 0600 /opt/outdraw/outdraw.env
@@ -138,14 +163,14 @@ REMOTE
 
 if [[ -n "$DUCKDNS_TOKEN" ]]; then
     echo "Installing DuckDNS update cron entry..."
-    CRON_LINE="*/5 * * * * root curl -fsS 'https://www.duckdns.org/update?domains=otcova&token=${DUCKDNS_TOKEN}&ip=' >/dev/null 2>&1"
+    CRON_LINE="*/5 * * * * root curl -fsS 'https://www.duckdns.org/update?domains=${DUCKDNS_SUBDOMAIN}&token=${DUCKDNS_TOKEN}&ip=' >/dev/null 2>&1"
     printf '%s\n' "$CRON_LINE" | ssh "$HOST" \
         'sudo install -d -m 0755 /etc/cron.d && sudo tee /etc/cron.d/outdraw-duckdns >/dev/null && sudo chmod 0644 /etc/cron.d/outdraw-duckdns'
     ssh "$HOST" 'sudo systemctl enable --now cron >/dev/null 2>&1 || true'
 else
     cat <<'EOF'
 DuckDNS was not configured. Add this line with `crontab -e` if needed:
-*/5 * * * * curl -fsS 'https://www.duckdns.org/update?domains=otcova&token=YOUR_DUCKDNS_TOKEN&ip=' >/dev/null
+*/5 * * * * curl -fsS 'https://www.duckdns.org/update?domains=${DUCKDNS_SUBDOMAIN}&token=YOUR_DUCKDNS_TOKEN&ip=' >/dev/null
 EOF
 fi
 

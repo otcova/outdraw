@@ -160,20 +160,12 @@ pub fn daily_rotation(
                     fs::remove_file(&old)
                         .map_err(|e| format!("remove old backup {}: {e}", old.display()))?;
                     fs::rename(&mid, &old).map_err(|e| {
-                        format!(
-                            "promote backup {} -> {}: {e}",
-                            mid.display(),
-                            old.display()
-                        )
+                        format!("promote backup {} -> {}: {e}", mid.display(), old.display())
                     })?;
                 }
             } else {
                 fs::rename(&mid, &old).map_err(|e| {
-                    format!(
-                        "promote backup {} -> {}: {e}",
-                        mid.display(),
-                        old.display()
-                    )
+                    format!("promote backup {} -> {}: {e}", mid.display(), old.display())
                 })?;
             }
             atomic_copy(&latest, &mid)?;
@@ -353,7 +345,7 @@ fn create_private_file(path: &Path) -> io::Result<File> {
         options.mode(0o600);
     }
     let file = options.open(path)?;
-    set_private_permissions(path).map_err(|e| io::Error::other(e))?;
+    set_private_permissions(path).map_err(io::Error::other)?;
     Ok(file)
 }
 

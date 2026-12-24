@@ -7,17 +7,44 @@ import { el } from './ui/utils';
 import { brandMarkup } from './ui/icons';
 import { bindTextInputEscape } from './ui/utils';
 
+function normalizeToken(raw: string): string {
+  let value = raw.trim();
+  if (!value) return '';
+  const hashIndex = value.indexOf('#');
+  if (hashIndex >= 0) value = value.slice(hashIndex + 1);
+  const queryIndex = value.indexOf('?');
+  if (queryIndex >= 0) value = value.slice(queryIndex + 1);
+  return value.split('&')[0].trim();
+}
+
+function readTokenFromLocation(): string {
+  const hash = normalizeToken(window.location.hash.slice(1));
+  if (hash) return hash;
+  const query = normalizeToken(window.location.search.slice(1));
+  if (query) {
+    window.history.replaceState(null, '', `${window.location.pathname}#${query}`);
+  }
+  return query;
+}
+
 const app = document.getElementById('app');
 if (!app) {
   throw new Error('Missing #app root element');
 }
 
-let token = window.location.search.slice(1);
+let token = readTokenFromLocation();
 let api: ApiClient | null = null;
 let me: Me | null = null;
 let folderView: FolderView | null = null;
 let gameView: GameView | null = null;
 let shareToken: string | null = null;
+let currentGameId: number | null = null;
+
+interface ViewHistoryState {
+  view: 'landing' | 'folder' | 'game' | 'mural';
+  gameId?: number;
+  fromFolder?: boolean;
+}
 
 function teardownViews(): void {
   if (gameView) {
@@ -35,12 +62,17 @@ function setToken(newToken: string): void {
   token = newToken;
   shareToken = null;
   if (api) api.setToken(newToken);
-  const url = `${window.location.pathname}?${newToken}`;
-  window.history.replaceState(null, '', url);
+  const url = `${window.location.pathname}#${newToken}`;
+  window.history.replaceState(window.history.state, '', url);
 }
 
 function renderLanding(message?: string): void {
   teardownViews();
+  window.history.replaceState(
+    { view: 'landing' } satisfies ViewHistoryState,
+    '',
+    window.location.href,
+  );
   const page = el('div', 'landing-page');
   const card = el('div', 'landing-card');
   const landingIcon = el('div', 'landing-icon');
@@ -68,12 +100,7 @@ function renderLanding(message?: string): void {
   form.appendChild(btn);
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    let value = input.value.trim();
-    if (!value) return;
-    const qIndex = value.indexOf('?');
-    if (qIndex >= 0) value = value.slice(qIndex + 1);
-    if (value.startsWith('?')) value = value.slice(1);
-    value = value.split('&')[0];
+    const value = normalizeToken(input.value);
     if (!value) return;
     setToken(value);
     void bootstrap();
@@ -96,8 +123,13 @@ async function showFolder(): Promise<void> {
     renderLanding('Your player link is no longer valid.');
     return;
   }
+  window.history.replaceState(
+    { view: 'folder' } satisfies ViewHistoryState,
+    '',
+    window.location.href,
+  );
   folderView = new FolderView(app!, api, me, {
-    onOpenGame: (gameId) => openGame(gameId),
+    onOpenGame: (gameId) => openGame(gameId, 'push'),
     refreshMe: async () => {
       me = await api!.getMe();
       return me;
@@ -112,10 +144,18 @@ async function showFolder(): Promise<void> {
   folderView.mount();
 }
 
-async function exitToFolder(): Promise<void> {
+async function exitToFolder(fromPop = false): Promise<void> {
+  if (!fromPop) {
+    const state = window.history.state as ViewHistoryState | null;
+    if (state?.view === 'game' && state.fromFolder) {
+      window.history.back();
+      return;
+    }
+  }
   if (gameView) {
     gameView.destroy();
     gameView = null;
+    currentGameId = null;
   }
   try {
     me = await api!.getMe();
@@ -130,9 +170,13 @@ async function exitToFolder(): Promise<void> {
   await showFolder();
 }
 
-function openGame(gameId: number): void {
+function openGame(
+  gameId: number,
+  historyMode: 'none' | 'push' | 'replace' = 'none',
+): void {
   if (!api || !me) return;
   teardownViews();
+  currentGameId = gameId;
   gameView = new GameView(
     app!,
     api,
@@ -142,9 +186,33 @@ function openGame(gameId: number): void {
       onExitToFolder: () => {
         void exitToFolder();
       },
+      onMuralOpen: () => {
+        window.history.pushState(
+          { view: 'mural', gameId, fromFolder: false } satisfies ViewHistoryState,
+          '',
+          window.location.href,
+        );
+      },
+      onMuralClose: () => {
+        const state = window.history.state as ViewHistoryState | null;
+        if (state?.view === 'mural') window.history.back();
+      },
     },
     shareToken ?? undefined,
   );
+  if (historyMode === 'push') {
+    window.history.pushState(
+      { view: 'game', gameId, fromFolder: true } satisfies ViewHistoryState,
+      '',
+      window.location.href,
+    );
+  } else if (historyMode === 'replace') {
+    window.history.replaceState(
+      { view: 'game', gameId, fromFolder: false } satisfies ViewHistoryState,
+      '',
+      window.location.href,
+    );
+  }
 }
 
 async function bootstrap(): Promise<void> {
@@ -168,7 +236,7 @@ async function bootstrap(): Promise<void> {
           games: [],
           invitations: [],
         };
-        openGame(shareMeta.id);
+        openGame(shareMeta.id, 'replace');
         return;
       } catch (shareErr) {
         if (shareErr instanceof ApiError && shareErr.status === 404) {
@@ -182,11 +250,41 @@ async function bootstrap(): Promise<void> {
     renderLanding(`Unable to connect: ${apiErrorMessage(err)}`);
     return;
   }
-  if (me.games.length === 1 && me.games[0].role === 'painter') {
-    openGame(me.games[0].id);
+  if (me.games.length === 1 && me.games[0].role === 'painter' && me.invitations.length === 0) {
+    openGame(me.games[0].id, 'replace');
   } else {
     await showFolder();
   }
 }
+
+window.addEventListener('popstate', (event) => {
+  const state = event.state as ViewHistoryState | null;
+  if (!state) return;
+  if (state.view === 'landing') {
+    renderLanding();
+    return;
+  }
+  if (state.view === 'folder') {
+    if (gameView) {
+      void exitToFolder(true);
+    } else if (api) {
+      void api
+        .getMe()
+        .then(async (fresh) => {
+          me = fresh;
+          await showFolder();
+        })
+        .catch(() => renderLanding());
+    }
+    return;
+  }
+  if (state.view === 'game' && typeof state.gameId === 'number') {
+    if (gameView && currentGameId === state.gameId) {
+      if (gameView.isMuralOpen()) gameView.closeMuralFromHistory();
+      return;
+    }
+    openGame(state.gameId, 'none');
+  }
+});
 
 void bootstrap();

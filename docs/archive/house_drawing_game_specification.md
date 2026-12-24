@@ -1,3 +1,5 @@
+> **Historical archive:** This document is kept for context only. Current invariants live in `AGENTS.md`, and current architecture/operations live in `docs/technical_report.md`. Some details below are outdated.
+
 # Outdraw Collaborative Drawing Game — Specification
 
 ## 1. Concept & Objective

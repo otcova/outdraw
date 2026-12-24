@@ -1,3 +1,5 @@
+> **Historical archive:** This document is kept for context only. Current invariants live in `AGENTS.md`, and current architecture/operations live in `docs/technical_report.md`. Some details below are outdated.
+
 # Outdraw — Deployment, Operations & In-App Backup Implementation Guide
 
 > **Authoring Note & Limitations:** This guide was written based on `technical_report.md` without direct access to the live repository source files (`Cargo.toml`, `main.rs`, `lib.rs`, `db.rs`), the local development machine, or the target Linux server.

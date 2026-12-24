@@ -11,10 +11,12 @@ export interface InputCallbacks {
   onCancelStroke?(): void;
   onEraseAt(worldX: number, worldY: number, radiusWorld: number): void;
   onPickColor?(screenX: number, screenY: number): void;
-  onSelectStart?(screenX: number, screenY: number, shiftKey: boolean): void;
+  onSelectStart?(screenX: number, screenY: number, shiftKey: boolean, pointerType: string): void;
   onSelectMove?(screenX: number, screenY: number): void;
   onSelectEnd?(): void;
   onSelectCancel?(): void;
+  onHover?(screenX: number, screenY: number): void;
+  onHoverLeave?(): void;
 }
 
 interface PointerRecord {
@@ -93,6 +95,7 @@ export class InputController {
     canvas.addEventListener('pointermove', this.onPointerMove);
     canvas.addEventListener('pointerup', this.onPointerUp);
     canvas.addEventListener('pointercancel', this.onPointerCancel);
+    canvas.addEventListener('pointerleave', this.onPointerLeave);
     canvas.addEventListener('mousedown', this.onMouseDown);
     canvas.addEventListener('contextmenu', this.onContextMenu);
     canvas.addEventListener('auxclick', this.onContextMenu);
@@ -108,6 +111,7 @@ export class InputController {
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
     this.canvas.removeEventListener('pointercancel', this.onPointerCancel);
+    this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
     this.canvas.removeEventListener('mousedown', this.onMouseDown);
     this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     this.canvas.removeEventListener('auxclick', this.onContextMenu);
@@ -159,6 +163,10 @@ export class InputController {
     e.preventDefault();
   };
 
+  private onPointerLeave = (e: PointerEvent) => {
+    if (e.pointerType === 'mouse') this.callbacks.onHoverLeave?.();
+  };
+
   private onKeyDown = (e: KeyboardEvent) => {
     if (e.code === 'Space' && !isEditableTarget(e.target)) {
       this.spaceHeld = true;
@@ -181,6 +189,15 @@ export class InputController {
       return;
     }
     const pt = this.getPoint(e);
+    if (e.pointerType === 'mouse') this.callbacks.onHoverLeave?.();
+    if (
+      e.pointerType === 'touch' &&
+      this.mode === 'stroke' &&
+      this.strokePointerId !== null &&
+      this.activePointers.get(this.strokePointerId)?.pointerType === 'pen'
+    ) {
+      return;
+    }
     this.activePointers.set(e.pointerId, {
       x: pt.x,
       y: pt.y,
@@ -274,7 +291,7 @@ export class InputController {
     if (tool.mode === 'select') {
       this.mode = 'select';
       this.selectPointerId = e.pointerId;
-      this.callbacks.onSelectStart?.(sx, sy, e.shiftKey);
+      this.callbacks.onSelectStart?.(sx, sy, e.shiftKey, e.pointerType);
       return;
     }
     if (tool.mode === 'picker') {
@@ -350,6 +367,24 @@ export class InputController {
   }
 
   private onPointerMove = (e: PointerEvent) => {
+    if (!this.activePointers.has(e.pointerId)) {
+      if (e.pointerType === 'mouse') {
+        const pt = this.getPoint(e);
+        this.callbacks.onHover?.(pt.x, pt.y);
+      }
+      return;
+    }
+    const coalesced =
+      this.mode === 'stroke' && typeof e.getCoalescedEvents === 'function'
+        ? e.getCoalescedEvents()
+        : [];
+    const events = coalesced.length > 0 ? coalesced : [e];
+    for (const ev of events) {
+      this.processPointerMove(ev);
+    }
+  };
+
+  private processPointerMove(e: PointerEvent): void {
     const rec = this.activePointers.get(e.pointerId);
     if (!rec) return;
     const pt = this.getPoint(e);
@@ -389,7 +424,7 @@ export class InputController {
         this.tryEraseAt(pt.x, pt.y);
       }
     }
-  };
+  }
 
   private updatePinch(): void {
     const ps = this.pinchState;

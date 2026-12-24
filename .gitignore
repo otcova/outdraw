@@ -10,3 +10,7 @@ frontend/dist/
 
 # OS / editor
 .DS_Store
+
+# Test output
+frontend/test-results/
+frontend/playwright-report/

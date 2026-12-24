@@ -208,9 +208,11 @@ fn init_root_creates_hashed_22_char_token_and_rotates_on_rerun() {
     assert!(created);
     assert_eq!(token.len(), 22);
     let stored_hash: String = conn
-        .query_row("SELECT token_hash FROM players WHERE id = ?1", [id], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT token_hash FROM players WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_ne!(stored_hash, token);
     assert_eq!(stored_hash, outdraw_backend::auth::hash_token(&token));
@@ -220,9 +222,11 @@ fn init_root_creates_hashed_22_char_token_and_rotates_on_rerun() {
     assert_ne!(token, token2);
     assert_eq!(token2.len(), 22);
     let stored_hash2: String = conn
-        .query_row("SELECT token_hash FROM players WHERE id = ?1", [id], |row| {
-            row.get(0)
-        })
+        .query_row(
+            "SELECT token_hash FROM players WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(stored_hash2, outdraw_backend::auth::hash_token(&token2));
     let _ = std::fs::remove_file(&path);
@@ -1176,8 +1180,7 @@ async fn reopen_after_rewrite_uses_precise_truncation_history() {
     assert_eq!(truncate_to, 1);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].0, 1);
-    let replacement_x =
-        f32::from_le_bytes(records[0].2[9..13].try_into().unwrap());
+    let replacement_x = f32::from_le_bytes(records[0].2[9..13].try_into().unwrap());
     assert_eq!(replacement_x, 9.0);
 }
 
@@ -1221,7 +1224,10 @@ async fn spectator_host_cannot_reopen_and_force_finish_deletes_empty_frame() {
     assert_eq!(status, StatusCode::OK);
     let (status, body) = request_json(&app, Method::POST, &reopen, Some(&host_token), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body["message"].as_str().unwrap().contains("Switch your role"));
+    assert!(body["message"]
+        .as_str()
+        .unwrap()
+        .contains("Switch your role"));
     let (_, meta) = request_json(
         &app,
         Method::GET,
@@ -1537,7 +1543,10 @@ async fn batch_actions_are_single_undo_group() {
     assert_eq!(status, StatusCode::OK);
     let (_, _, records) = parse_actions_stream(&bytes);
     assert_eq!(records.len(), 10);
-    assert_eq!(records.iter().map(|r| r.0).collect::<Vec<_>>(), (0..10).collect::<Vec<_>>());
+    assert_eq!(
+        records.iter().map(|r| r.0).collect::<Vec<_>>(),
+        (0..10).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
@@ -1663,8 +1672,14 @@ async fn payload_limits_and_etag_work() {
 async fn ws_ticket_routes_and_admin_status() {
     let (app, _, root_token) = test_app();
     let game_id = create_game(&app, &root_token, "Tickets").await;
-    let (status, ticket) =
-        request_json(&app, Method::POST, "/api/ws-ticket", Some(&root_token), None).await;
+    let (status, ticket) = request_json(
+        &app,
+        Method::POST,
+        "/api/ws-ticket",
+        Some(&root_token),
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ticket["ticket"].as_str().unwrap().len(), 22);
 

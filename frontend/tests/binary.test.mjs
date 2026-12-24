@@ -7,6 +7,7 @@ import {
   decodeStroke,
   encodeErase,
   encodeStroke,
+  encodeStrokeV2,
 } from '../src/binary.ts';
 import { simplifyRDP, speedToWidthScale } from '../src/canvas/simplify.ts';
 import { findTopHit, hitTestStroke, strokeIntersectsRect } from '../src/canvas/hitTest.ts';
@@ -210,4 +211,46 @@ test('saved crop restores contain-fit across desktop and portrait viewports', ()
   );
   assert.ok(1146 * legacy.zoom <= 1000);
   assert.ok(764 * legacy.zoom <= 800);
+});
+
+test('v2 stroke encoding keeps sub-pixel accuracy across zoom levels', () => {
+  for (const zoom of [0.001, 1, 100, 5000]) {
+    const stroke = makeStroke([
+      { x: 0, y: 0, widthScale: 128 },
+      { x: 0.137, y: -0.291, widthScale: 128 },
+      { x: 0.413, y: 0.089, widthScale: 128 },
+    ]);
+    const encoded = encodeStrokeV2(stroke, zoom);
+    assert.ok(encoded.kind === 0 || encoded.kind === 2);
+    const decoded = decodeStroke(encoded.payload, encoded.kind);
+    assert.equal(decoded.points.length, stroke.points.length);
+    for (let i = 0; i < stroke.points.length; i++) {
+      const err = Math.hypot(
+        decoded.points[i].x - stroke.points[i].x,
+        decoded.points[i].y - stroke.points[i].y,
+      );
+      assert.ok(err < 0.5 / zoom, `zoom=${zoom} err=${err}`);
+    }
+  }
+  assert.equal(encodeStrokeV2(makeStroke([{ x: 0, y: 0, widthScale: 128 }]), 1).kind, 0);
+});
+
+test('action stream decodes kind 2 strokes', () => {
+  const stroke = makeStroke([
+    { x: 0, y: 0, widthScale: 128 },
+    { x: 0.25, y: 0.25, widthScale: 128 },
+  ]);
+  const encoded = encodeStrokeV2(stroke, 100);
+  const stream = new Uint8Array(8 + 9 + encoded.payload.length);
+  const dv = new DataView(stream.buffer);
+  dv.setUint32(0, 7, true);
+  dv.setUint32(4, 0xffffffff, true);
+  dv.setUint32(8, 0, true);
+  stream[12] = encoded.kind;
+  dv.setUint32(13, encoded.payload.length, true);
+  stream.set(encoded.payload, 17);
+  const decoded = decodeActionsStream(stream);
+  assert.equal(decoded.actions[0].kind, encoded.kind);
+  assert.ok(decoded.actions[0].stroke);
+  assert.ok(Math.abs(decoded.actions[0].stroke.points[1].x - 0.25) < 0.01);
 });

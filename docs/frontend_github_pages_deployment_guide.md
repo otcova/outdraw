@@ -1,6 +1,6 @@
 # Outdraw — Local Frontend Build & GitHub Pages (`gh-pages`) Guide
 
-> **Authoring Note & Limitations:** This guide was written without direct access to the live repository, local environment, or GitHub remote. Inspect the existing files (`frontend/package.json`, `frontend/rsbuild.config.ts`, `README.md`, and `.github/workflows/deploy-pages.yml`) before making changes, and verify all scripts and builds locally.
+> **Current note:** The script exists at `ops/deploy-frontend.sh`; `PUBLIC_API_URL` defaults to `http://localhost:8080` for local builds and should be set to the production API URL when publishing. Player/share URLs use `/#<token>`. Global config comes from a dedicated CI workflow rather than the old Pages workflow.
 
 ## 1. Goal
 
@@ -20,7 +20,7 @@ This keeps GitHub Pages hosting the static frontend reliably (even if the backen
 Create an executable (`chmod +x`) Bash script at `ops/deploy-frontend.sh` with the following behavior:
 
 1. **Configuration:**
-   * Default `PUBLIC_API_URL` to `https://otcova.duckdns.org` (allow overriding via environment variable, e.g., `PUBLIC_API_URL=https://... ./ops/deploy-frontend.sh`).
+   * Default `PUBLIC_API_URL` to `http://localhost:8080` (allow overriding via environment variable, e.g., `PUBLIC_API_URL=https://... ./ops/deploy-frontend.sh`).
    * Target branch: `gh-pages`.
 2. **Pre-flight checks:**
    * Verify `git` and `npm` are available.
@@ -45,7 +45,7 @@ set -euo pipefail
 
 # Override backend URL if needed:
 #   PUBLIC_API_URL=https://example.com ./ops/deploy-frontend.sh
-API_URL="${PUBLIC_API_URL:-https://otcova.duckdns.org}"
+API_URL="${PUBLIC_API_URL:-http://localhost:8080}"
 BRANCH="gh-pages"
 
 for cmd in git npm; do
@@ -90,7 +90,7 @@ echo "Ensure GitHub Pages is set to: Deploy from a branch -> ${BRANCH} -> / (roo
 ### 2.3 Verify `frontend/rsbuild.config.ts`
 
 Inspect `frontend/rsbuild.config.ts` and confirm:
-* `output.assetPrefix` is `'./'` (so relative paths work at `https://otcova.github.io/outdraw/`).
+* `output.assetPrefix` is `'./'` (so relative paths work at `https://app.example.com/outdraw/`).
 * `PUBLIC_API_URL` is properly injected into the client bundle at build time.
 * No changes are needed if these are already configured as described in `technical_report.md`.
 
@@ -114,7 +114,7 @@ Update `README.md` (and `docs/technical_report.md` if present) to:
    cd frontend
    npm run typecheck
    npm test
-   PUBLIC_API_URL="https://otcova.duckdns.org" npm run build
+   PUBLIC_API_URL="http://localhost:8080" npm run build
    ```
 3. **Inspect build output:**
    * Verify `frontend/dist/index.html` exists and references relative `./` asset paths.

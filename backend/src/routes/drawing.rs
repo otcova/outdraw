@@ -316,7 +316,10 @@ fn build_actions_response(
     if_none_match: Option<&str>,
 ) -> Result<Response, ApiError> {
     let etag = actions_etag(game_id, game, q);
-    if if_none_match.map(|value| value.trim() == etag).unwrap_or(false) {
+    if if_none_match
+        .map(|value| value.trim() == etag)
+        .unwrap_or(false)
+    {
         return Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .header(header::ETAG, etag)
@@ -329,7 +332,7 @@ fn build_actions_response(
         rusqlite::params![game_id, q.client_rev],
         |row| row.get::<_, Option<i64>>(0),
     )?;
-    let min_truncation = recorded_min.or_else(|| {
+    let min_truncation = recorded_min.or({
         if q.client_rev < game.truncation_floor_rev && game.truncation_floor_seq >= 0 {
             Some(game.truncation_floor_seq)
         } else {
@@ -758,12 +761,8 @@ pub async fn post_actions_batch(
             ));
         }
         let kind = body[off];
-        let len = u32::from_le_bytes([
-            body[off + 1],
-            body[off + 2],
-            body[off + 3],
-            body[off + 4],
-        ]) as usize;
+        let len = u32::from_le_bytes([body[off + 1], body[off + 2], body[off + 3], body[off + 4]])
+            as usize;
         off += 5;
         if off + len > body.len() {
             return Err(ApiError::bad_request(
@@ -1001,12 +1000,10 @@ pub async fn reopen_frame(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let game = load_game(&tx, game_id)?;
     require_member(&tx, &game, game_id, &player)?;
-    if !player.is_root {
-        if require_painter(&tx, game_id, &player).is_err() {
-            return Err(ApiError::forbidden(
-                "Switch your role to painter before reopening this drawing",
-            ));
-        }
+    if !player.is_root && require_painter(&tx, game_id, &player).is_err() {
+        return Err(ApiError::forbidden(
+            "Switch your role to painter before reopening this drawing",
+        ));
     }
 
     let latest: Option<(i64, i64, i64)> = tx

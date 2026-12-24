@@ -167,7 +167,13 @@ fn default_zoom() -> f64 {
     1.0
 }
 
-fn clean_text(raw: &str, min: usize, max: usize, error: &str, message: &str) -> Result<String, ApiError> {
+fn clean_text(
+    raw: &str,
+    min: usize,
+    max: usize,
+    error: &str,
+    message: &str,
+) -> Result<String, ApiError> {
     let value = raw.trim();
     let count = value.chars().count();
     if count < min || count > max || value.chars().any(|c| c.is_control()) {

@@ -232,9 +232,7 @@ pub async fn admin_status(
         .lock()
         .map(|guard| guard.clone())
         .unwrap_or_default();
-    let backup_dir = state
-        .backup_dir()
-        .map(|path| path.display().to_string());
+    let backup_dir = state.backup_dir().map(|path| path.display().to_string());
     Ok(Json(json!({
         "schema_version": schema_version,
         "database": sizes,

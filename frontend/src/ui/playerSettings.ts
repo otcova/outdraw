@@ -6,7 +6,7 @@ import {
   type ShortcutEditorResult,
 } from './shortcuts';
 import { confirmDialog } from './confirm';
-import { bindTextInputEscape, copyText, el, playerUrl } from './utils';
+import { bindTextInputEscape, configureDialog, copyText, el, focusFirstIn, playerUrl, restoreFocus } from './utils';
 
 export interface PlayerSettingsTarget {
   id: number;
@@ -35,6 +35,8 @@ export class PlayerSettingsModal {
   private target: PlayerSettingsTarget | null = null;
   private notice: string | null = null;
   private shortcutEditor: ShortcutEditorResult | null = null;
+  private card: HTMLDivElement;
+  private previousFocus: Element | null = null;
   private onWindowKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && this.openFlag) this.close();
   };
@@ -50,8 +52,11 @@ export class PlayerSettingsModal {
     this.overlay = el('div', 'modal-overlay');
     this.overlay.style.display = 'none';
     const card = el('div', 'modal-card');
+    card.tabIndex = -1;
+    this.card = card;
     const head = el('div', 'modal-head');
-    head.appendChild(el('h2', 'modal-title', 'Player Settings'));
+    const title = el('h2', 'modal-title', 'Player Settings');
+    head.appendChild(title);
     const closeBtn = makeIconButton('close', 'Close', 18, 'icon-btn');
     closeBtn.addEventListener('click', () => this.close());
     head.appendChild(closeBtn);
@@ -64,22 +69,30 @@ export class PlayerSettingsModal {
       if (e.target === this.overlay) this.close();
     });
     root.appendChild(this.overlay);
+    configureDialog(card, title, this.overlay);
     window.addEventListener('keydown', this.onWindowKey);
   }
 
   open(target: PlayerSettingsTarget): void {
+    this.previousFocus = document.activeElement;
     this.target = { ...target };
     this.notice = null;
     this.openFlag = true;
     this.overlay.style.display = '';
     this.render();
+    window.setTimeout(() => {
+      if (this.openFlag) focusFirstIn(this.card);
+    }, 0);
   }
 
   close(): void {
+    if (!this.openFlag) return;
     this.openFlag = false;
     this.shortcutEditor?.destroy();
     this.shortcutEditor = null;
     this.overlay.style.display = 'none';
+    restoreFocus(this.previousFocus);
+    this.previousFocus = null;
   }
 
   isOpen(): boolean {
@@ -131,7 +144,7 @@ export class PlayerSettingsModal {
     const usernameInput = el('input', 'text-input');
     usernameInput.type = 'text';
     usernameInput.value = target.username;
-    usernameInput.maxLength = 48;
+    usernameInput.maxLength = 64;
     bindTextInputEscape(usernameInput);
     const saveNameBtn = makeIconButton(
       'check',

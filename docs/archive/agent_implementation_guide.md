@@ -1,3 +1,5 @@
+> **Historical archive:** This document is kept for context only. Current invariants live in `AGENTS.md`, and current architecture/operations live in `docs/technical_report.md`. Some details below are outdated.
+
 # Agent Implementation Guide — Outdraw Collaborative Drawing Game
 
 > **Read Order:** Before writing any code, read `game_specification.md` (product & UX rules), `implementation_plan.md` (architecture), and this `agent_guide.md` (exact contracts, invariants, and pitfalls).

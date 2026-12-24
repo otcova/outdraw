@@ -12,11 +12,19 @@ EnvironmentFile=/opt/outdraw/outdraw.env
 ExecStart=/opt/outdraw/outdraw-backend
 Restart=on-failure
 RestartSec=5
-UMask=0007
+UMask=0077
 
-# Basic hardening
+# Hardening
 NoNewPrivileges=true
 PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+ReadWritePaths=/opt/outdraw/data /opt/outdraw/backups
 
 [Install]
 WantedBy=multi-user.target

@@ -82,7 +82,7 @@ export async function copyText(text: string): Promise<boolean> {
 }
 
 export function playerUrl(token: string): string {
-  return `${window.location.origin}${window.location.pathname}?${token}`;
+  return `${window.location.origin}${window.location.pathname}#${token}`;
 }
 
 export function el<K extends keyof HTMLElementTagNameMap>(
@@ -124,4 +124,53 @@ export function bindTextInputEscape(input: HTMLInputElement): {
       valueOnFocus = input.value;
     },
   };
+}
+
+let dialogCounter = 0;
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function trapTabKey(event: KeyboardEvent, container: HTMLElement): void {
+  if (event.key !== 'Tab') return;
+  const nodes = Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  ).filter((node) => node.offsetParent !== null || node === document.activeElement);
+  if (nodes.length === 0) {
+    event.preventDefault();
+    return;
+  }
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+export function configureDialog(
+  card: HTMLElement,
+  titleEl: HTMLElement,
+  overlay?: HTMLElement,
+): void {
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  if (!titleEl.id) titleEl.id = `dialog-title-${++dialogCounter}`;
+  card.setAttribute('aria-labelledby', titleEl.id);
+  card.addEventListener('keydown', (e) => trapTabKey(e, card));
+  if (overlay) overlay.setAttribute('role', 'presentation');
+}
+
+export function focusFirstIn(container: HTMLElement): void {
+  const target = container.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
+  (target ?? container).focus();
+}
+
+export function restoreFocus(element: Element | null): void {
+  if (element instanceof HTMLElement && element.isConnected) {
+    element.focus({ preventScroll: true });
+  }
 }

@@ -36,10 +36,10 @@ pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
             }
             if kind == 2 {
                 let delta_exp = payload[18] as i8;
-                if !(-12..=8).contains(&delta_exp) {
+                if !(-16..=8).contains(&delta_exp) {
                     return Err(ApiError::bad_request(
                         "invalid_stroke",
-                        "Stroke delta exponent must be between -12 and 8",
+                        "Stroke delta exponent must be between -16 and 8",
                     ));
                 }
             }
@@ -127,7 +127,11 @@ mod tests {
 
     #[test]
     fn rejects_invalid_stroke_semantics() {
-        for (x, y) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (0.0, f32::NEG_INFINITY)] {
+        for (x, y) in [
+            (f32::NAN, 0.0),
+            (f32::INFINITY, 0.0),
+            (0.0, f32::NEG_INFINITY),
+        ] {
             let err = validate_payload(0, &stroke_payload(x, y, 0, 25)).unwrap_err();
             assert_eq!(err.error, "invalid_stroke");
         }
@@ -151,9 +155,6 @@ mod tests {
         p.push((-10i8) as u8);
         validate_payload(2, &p).unwrap();
         p[18] = 9;
-        assert_eq!(
-            validate_payload(2, &p).unwrap_err().error,
-            "invalid_stroke"
-        );
+        assert_eq!(validate_payload(2, &p).unwrap_err().error, "invalid_stroke");
     }
 }

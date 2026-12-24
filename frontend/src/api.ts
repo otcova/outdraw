@@ -37,7 +37,6 @@ const DEFAULT_API_BASE =
     : 'http://localhost:8080';
 
 export class ApiClient {
-  private baseUrl: string;
   private token: string;
   private shareMode: boolean;
   private apiBase: string;
@@ -48,7 +47,6 @@ export class ApiClient {
     shareMode = false,
   ) {
     this.apiBase = baseUrl.replace(/\/+$/, '');
-    this.baseUrl = this.apiBase;
     this.token = token;
     this.shareMode = shareMode;
   }
@@ -69,9 +67,13 @@ export class ApiClient {
     return this.token;
   }
 
-  getWebSocketUrl(): string {
+  async getWebSocketUrl(): Promise<string> {
+    const path = this.shareMode
+      ? `/api/shares/${encodeURIComponent(this.token)}/ws-ticket`
+      : '/api/ws-ticket';
+    const { ticket } = await this.json<{ ticket: string }>('POST', path);
     const wsBase = this.apiBase.replace(/^http/, 'ws');
-    return `${wsBase}/api/ws?token=${encodeURIComponent(this.token)}`;
+    return `${wsBase}/api/ws?ticket=${encodeURIComponent(ticket)}`;
   }
 
   private async raw(
@@ -80,15 +82,16 @@ export class ApiClient {
     body?: BodyInit | null,
     contentType?: string,
     timeoutMs = 10000,
+    extraHeaders?: Record<string, string>,
   ): Promise<Response> {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
     if (this.token) headers['Authorization'] = `Bearer ${this.token}`;
     if (contentType) headers['Content-Type'] = contentType;
     let resp: Response;
     try {
-      resp = await fetch(`${this.baseUrl}${path}`, {
+      resp = await fetch(`${this.apiBase}${path}`, {
         method,
         headers,
         body: body ?? undefined,
@@ -197,7 +200,8 @@ export class ApiClient {
       title: string;
       host_player_id: number;
       show_erased_strokes: boolean;
-      share_token?: string;
+      share_token: string;
+      revision: number;
     }>(
       'PATCH',
       `/api/games/${id}`,
@@ -273,29 +277,83 @@ export class ApiClient {
     }>('POST', `/api/games/${gameId}/frames/start`);
   }
 
-  async postAction(gameId: number, kind: 0 | 1, payload: Uint8Array) {
+  async postAction(
+    gameId: number,
+    kind: 0 | 1 | 2,
+    payload: Uint8Array,
+    idempotencyKey?: string,
+  ) {
     const body = new Uint8Array(1 + payload.length);
     body[0] = kind;
     body.set(payload, 1);
+    const headers = idempotencyKey
+      ? { 'Idempotency-Key': idempotencyKey }
+      : undefined;
     const resp = await this.raw(
       'POST',
       `/api/games/${gameId}/actions`,
       body as unknown as BodyInit,
       'application/octet-stream',
+      10000,
+      headers,
     );
     return JSON.parse(await resp.text()) as {
       action?: string;
       seq?: number;
       revision: number;
       frame_deleted?: boolean;
+      deleted_from_seq?: number;
+      deleted_count?: number;
+    };
+  }
+
+  async postActionsBatch(
+    gameId: number,
+    items: Array<{ kind: 0 | 1 | 2; payload: Uint8Array }>,
+    idempotencyKey?: string,
+  ) {
+    if (items.length === 0 || items.length > 500) {
+      throw new Error('Batch must contain 1-500 actions');
+    }
+    let total = 2;
+    for (const item of items) total += 5 + item.payload.length;
+    const body = new Uint8Array(total);
+    const dv = new DataView(body.buffer);
+    dv.setUint16(0, items.length, true);
+    let off = 2;
+    for (const item of items) {
+      body[off] = item.kind;
+      dv.setUint32(off + 1, item.payload.length, true);
+      body.set(item.payload, off + 5);
+      off += 5 + item.payload.length;
+    }
+    const headers = idempotencyKey
+      ? { 'Idempotency-Key': idempotencyKey }
+      : undefined;
+    const resp = await this.raw(
+      'POST',
+      `/api/games/${gameId}/actions/batch`,
+      body as unknown as BodyInit,
+      'application/octet-stream',
+      10000,
+      headers,
+    );
+    return JSON.parse(await resp.text()) as {
+      seqs: number[];
+      first_seq: number;
+      last_seq: number;
+      revision: number;
     };
   }
 
   async undo(gameId: number) {
-    return this.json<{ revision: number; frame_deleted: boolean }>(
-      'POST',
-      `/api/games/${gameId}/undo`,
-    );
+    return this.json<{
+      revision: number;
+      frame_deleted: boolean;
+      deleted_from_seq?: number;
+      deleted_count?: number;
+      end_seq?: number;
+    }>('POST', `/api/games/${gameId}/undo`);
   }
 
   async finishFrame(

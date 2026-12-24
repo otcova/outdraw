@@ -1,4 +1,4 @@
-import { ApiClient, ApiError, apiErrorMessage } from '../api';
+import { ApiClient, apiErrorMessage } from '../api';
 import type {
   GameListItem,
   Me,
@@ -9,7 +9,7 @@ import { brandMarkup, makeIconButton, makeLabeledButton, setIcon } from './icons
 import { PlayerSettingsModal } from './playerSettings';
 import { eventToBinding, loadShortcuts } from './shortcuts';
 import { confirmDialog } from './confirm';
-import { bindTextInputEscape, copyText, el, formatRelativeTime, playerUrl } from './utils';
+import { bindTextInputEscape, configureDialog, copyText, el, formatRelativeTime, playerUrl, restoreFocus } from './utils';
 import { RealtimeClient } from '../realtime';
 
 export interface FolderCallbacks {
@@ -36,6 +36,7 @@ export class FolderView {
   private invitationsListEl!: HTMLDivElement;
   private invitationError: string | null = null;
   private newGameOverlay!: HTMLDivElement;
+  private previousNewGameFocus: Element | null = null;
   private newGameInput!: HTMLInputElement;
   private newGameError!: HTMLDivElement;
   private newGameSubmitBtn!: HTMLButtonElement;
@@ -43,7 +44,6 @@ export class FolderView {
   private realtime: RealtimeClient | null = null;
   private realtimeDebounce: number | null = null;
 
-  private rootPanelEl: HTMLElement | null = null;
   private rootPlayersEl: HTMLDivElement | null = null;
   private rootGamesEl: HTMLDivElement | null = null;
   private rootNoticeEl: HTMLDivElement | null = null;
@@ -150,9 +150,15 @@ export class FolderView {
 
   private startRealtime(): void {
     this.realtime?.close();
-    this.realtime = new RealtimeClient(this.api.getWebSocketUrl(), () => {
-      this.scheduleRealtimeRefresh();
-    });
+    this.realtime = new RealtimeClient(
+      () => this.api.getWebSocketUrl(),
+      () => {
+        this.scheduleRealtimeRefresh();
+      },
+      () => {
+        this.scheduleRealtimeRefresh();
+      },
+    );
     this.realtime.connect();
   }
 
@@ -237,8 +243,10 @@ export class FolderView {
     this.newGameOverlay = el('div', 'modal-overlay');
     this.newGameOverlay.style.display = 'none';
     const newCard = el('div', 'modal-card modal-card-small');
+    newCard.tabIndex = -1;
     const newHead = el('div', 'modal-head');
-    newHead.appendChild(el('h2', 'modal-title', 'New Game'));
+    const newTitle = el('h2', 'modal-title', 'New Game');
+    newHead.appendChild(newTitle);
     const closeNew = makeIconButton('close', 'Close', 18, 'icon-btn');
     closeNew.addEventListener('click', () => this.closeNewGameModal());
     newHead.appendChild(closeNew);
@@ -249,7 +257,7 @@ export class FolderView {
     this.newGameInput = el('input', 'text-input');
     this.newGameInput.type = 'text';
     this.newGameInput.placeholder = 'e.g. Tower War';
-    this.newGameInput.maxLength = 120;
+    this.newGameInput.maxLength = 100;
     bindTextInputEscape(this.newGameInput);
     newForm.appendChild(this.newGameInput);
     this.newGameError = el('div', 'inline-error');
@@ -275,9 +283,11 @@ export class FolderView {
       if (e.target === this.newGameOverlay) this.closeNewGameModal();
     });
     root.appendChild(this.newGameOverlay);
+    configureDialog(newCard, newTitle, this.newGameOverlay);
   }
 
   private openNewGameModal(): void {
+    this.previousNewGameFocus = document.activeElement;
     this.newGameError.style.display = 'none';
     this.newGameError.textContent = '';
     this.newGameInput.value = '';
@@ -286,7 +296,10 @@ export class FolderView {
   }
 
   private closeNewGameModal(): void {
+    if (this.newGameOverlay.style.display === 'none') return;
     this.newGameOverlay.style.display = 'none';
+    restoreFocus(this.previousNewGameFocus);
+    this.previousNewGameFocus = null;
   }
 
   private renderInvitations(): void {
@@ -444,7 +457,7 @@ export class FolderView {
     const playerNameInput = el('input', 'text-input');
     playerNameInput.type = 'text';
     playerNameInput.placeholder = 'New player username';
-    playerNameInput.maxLength = 48;
+    playerNameInput.maxLength = 64;
     bindTextInputEscape(playerNameInput);
     const rootCheck = el('label', 'checkbox-label');
     const rootCheckbox = el('input');
@@ -475,7 +488,6 @@ export class FolderView {
     panel.appendChild(this.rootGamesEl);
 
     main.appendChild(panel);
-    this.rootPanelEl = panel;
   }
 
   private renderRootNotice(): void {
@@ -557,7 +569,6 @@ export class FolderView {
         this.playerSettingsModal?.open({
           id: player.id,
           username: player.username,
-          secret_token: player.secret_token,
         });
       });
       controls.appendChild(settingsBtn);
