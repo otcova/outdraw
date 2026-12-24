@@ -279,6 +279,7 @@ export class CanvasEngine {
     erase: boolean;
     color?: RGBA;
   } | null = null;
+  private pickerCursor: { x: number; y: number } | null = null;
   private rafId = 0;
   private resizeObserver: ResizeObserver;
 
@@ -288,7 +289,9 @@ export class CanvasEngine {
     if (!ctx) throw new Error('2D canvas context unavailable');
     this.ctx = ctx;
     this.staticCanvas = document.createElement('canvas');
-    const staticCtx = this.staticCanvas.getContext('2d');
+    const staticCtx = this.staticCanvas.getContext('2d', {
+      willReadFrequently: true,
+    });
     if (!staticCtx) throw new Error('2D canvas context unavailable');
     this.staticCtx = staticCtx;
     this.resizeObserver = new ResizeObserver(() => {
@@ -374,29 +377,38 @@ export class CanvasEngine {
     this.invalidate();
   }
 
-  /** Sample the rendered canvas near a screen point for the eyedropper fallback. */
+  setPickerCursor(cursor: { x: number; y: number } | null): void {
+    this.pickerCursor = cursor;
+    this.invalidate();
+  }
+
+  /** Sample the rendered artwork near a screen point for the eyedropper fallback. */
   sampleColor(sx: number, sy: number): RGBA | null {
+    if (this.staticDirty) {
+      this.renderStatic();
+      this.staticDirty = false;
+    }
     const cx = Math.round(sx * this.dpr);
     const cy = Math.round(sy * this.dpr);
     if (
       cx < 0 ||
       cy < 0 ||
-      cx >= this.canvas.width ||
-      cy >= this.canvas.height
+      cx >= this.staticCanvas.width ||
+      cy >= this.staticCanvas.height
     ) {
       return null;
     }
     const radius = Math.max(2, Math.round(2 * this.dpr));
     const x0 = Math.max(0, cx - radius);
     const y0 = Math.max(0, cy - radius);
-    const x1 = Math.min(this.canvas.width, cx + radius + 1);
-    const y1 = Math.min(this.canvas.height, cy + radius + 1);
+    const x1 = Math.min(this.staticCanvas.width, cx + radius + 1);
+    const y1 = Math.min(this.staticCanvas.height, cy + radius + 1);
     const w = x1 - x0;
     const h = y1 - y0;
     if (w <= 0 || h <= 0) return null;
     let data: Uint8ClampedArray;
     try {
-      data = this.ctx.getImageData(x0, y0, w, h).data;
+      data = this.staticCtx.getImageData(x0, y0, w, h).data;
     } catch {
       return null;
     }
@@ -644,6 +656,41 @@ export class CanvasEngine {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
+  private drawPickerOverlay(): void {
+    const cursor = this.pickerCursor;
+    if (!cursor) return;
+    const ctx = this.ctx;
+    const dpr = this.dpr;
+    const x = cursor.x;
+    const y = cursor.y;
+    const dirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ];
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.save();
+    ctx.lineCap = 'round';
+    const trace = () => {
+      ctx.beginPath();
+      ctx.arc(x, y, 10, 0, Math.PI * 2);
+      for (const [dx, dy] of dirs) {
+        ctx.moveTo(x + dx * 6.5, y + dy * 6.5);
+        ctx.lineTo(x + dx * 15, y + dy * 15);
+      }
+      ctx.stroke();
+    };
+    ctx.lineWidth = 3.8;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    trace();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = '#111827';
+    trace();
+    ctx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   render(): void {
     if (this.staticDirty) {
       this.renderStatic();
@@ -672,6 +719,7 @@ export class CanvasEngine {
     this.drawMarqueeOverlay();
     this.drawSelectionOverlay();
     this.drawHoverOverlay();
+    this.drawPickerOverlay();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 }

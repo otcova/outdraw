@@ -102,12 +102,26 @@ export class ApiClient {
     timeoutMs = 10000,
     extraHeaders?: Record<string, string>,
   ): Promise<Response> {
+    const upperMethod = method.toUpperCase();
+    if (
+      this.actAsPlayerId !== null &&
+      upperMethod !== 'GET' &&
+      upperMethod !== 'HEAD' &&
+      upperMethod !== 'OPTIONS' &&
+      !(upperMethod === 'POST' && path === '/api/ws-ticket')
+    ) {
+      throw new ApiError(
+        403,
+        'read_only_view',
+        'Viewing as another player is read-only.',
+      );
+    }
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
     if (this.token) headers['Authorization'] = `Bearer ${this.token}`;
     if (contentType) headers['Content-Type'] = contentType;
-    if (this.actAsPlayerId !== null && method.toUpperCase() === 'GET') {
+    if (this.actAsPlayerId !== null && upperMethod === 'GET') {
       headers['X-Act-As-Player'] = String(this.actAsPlayerId);
     }
     let resp: Response;

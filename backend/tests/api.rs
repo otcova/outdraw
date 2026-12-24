@@ -2217,6 +2217,47 @@ async fn patch_game_root_only_erased_and_noop_revision() {
 }
 
 #[tokio::test]
+async fn root_can_transfer_host_of_any_game() {
+    let (app, _, root_token) = test_app();
+    let (_, bob_token) = create_player(&app, &root_token, "bob").await;
+    let (carol_id, carol_token) = create_player(&app, &root_token, "carol").await;
+    let game_id = create_game(&app, &bob_token, "Bob Hosted").await;
+
+    // Root is neither host nor a member, and carol starts outside the game.
+    let (status, body) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&root_token),
+        Some(json!({"host_player_id": carol_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["host_player_id"], carol_id);
+
+    let (status, body) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&carol_token),
+        Some(json!({"title": "Carol Hosted"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["title"], "Carol Hosted");
+
+    let (status, _) = request_json(
+        &app,
+        Method::PATCH,
+        &format!("/api/games/{game_id}"),
+        Some(&bob_token),
+        Some(json!({"title": "Bob Again"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn idempotency_keys_are_scoped_per_player() {
     let (app, _, root_token) = test_app();
     let game_id = create_game(&app, &root_token, "Scoped Keys").await;

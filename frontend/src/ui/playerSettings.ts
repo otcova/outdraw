@@ -124,6 +124,7 @@ export class PlayerSettingsModal {
   private render(): void {
     const target = this.target;
     if (!target) return;
+    const readOnly = this.api.isViewingAs();
     this.shortcutEditor?.destroy();
     this.shortcutEditor = null;
     this.body.innerHTML = '';
@@ -139,7 +140,12 @@ export class PlayerSettingsModal {
     usernameInput.type = 'text';
     usernameInput.value = target.username;
     usernameInput.maxLength = 64;
-    bindTextInputEscape(usernameInput);
+    if (readOnly) {
+      usernameInput.readOnly = true;
+      usernameInput.setAttribute('aria-readonly', 'true');
+    } else {
+      bindTextInputEscape(usernameInput);
+    }
     const saveNameBtn = makeIconButton(
       'check',
       'Save username',
@@ -147,12 +153,15 @@ export class PlayerSettingsModal {
       'tool-btn icon-only',
     );
     saveNameBtn.type = 'submit';
+    saveNameBtn.disabled = readOnly;
     usernameForm.appendChild(usernameInput);
     usernameForm.appendChild(saveNameBtn);
-    usernameForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      void this.saveUsername(usernameInput, saveNameBtn);
-    });
+    if (!readOnly) {
+      usernameForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        void this.saveUsername(usernameInput, saveNameBtn);
+      });
+    }
     profileSec.appendChild(usernameForm);
     this.body.appendChild(profileSec);
 
@@ -168,22 +177,28 @@ export class PlayerSettingsModal {
         'tool-btn labeled primary',
       );
       copyMyLinkBtn.type = 'button';
-      copyMyLinkBtn.addEventListener('click', () => {
-        void this.copySelfLink();
-      });
+      copyMyLinkBtn.disabled = readOnly;
+      if (!readOnly) {
+        copyMyLinkBtn.addEventListener('click', () => {
+          void this.copySelfLink();
+        });
+      }
       actions.appendChild(copyMyLinkBtn);
 
       const createLinkBtn = makeLabeledButton(
-        'key',
+        'refresh',
         'Create new link',
         'Create new link',
         16,
         'tool-btn labeled danger',
       );
       createLinkBtn.type = 'button';
-      createLinkBtn.addEventListener('click', () => {
-        void this.createNewLink(createLinkBtn);
-      });
+      createLinkBtn.disabled = readOnly;
+      if (!readOnly) {
+        createLinkBtn.addEventListener('click', () => {
+          void this.createNewLink(createLinkBtn);
+        });
+      }
       actions.appendChild(createLinkBtn);
 
       if (this.callbacks.onLogout) {
@@ -195,10 +210,13 @@ export class PlayerSettingsModal {
           'tool-btn labeled',
         );
         logoutBtn.type = 'button';
-        logoutBtn.addEventListener('click', () => {
-          this.close();
-          this.callbacks.onLogout?.();
-        });
+        logoutBtn.disabled = readOnly;
+        if (!readOnly) {
+          logoutBtn.addEventListener('click', () => {
+            this.close();
+            this.callbacks.onLogout?.();
+          });
+        }
         actions.appendChild(logoutBtn);
       }
     } else {
@@ -211,25 +229,31 @@ export class PlayerSettingsModal {
           'tool-btn labeled',
         );
         viewAsBtn.type = 'button';
-        viewAsBtn.addEventListener('click', () => {
-          const viewed = { ...target };
-          this.close();
-          this.callbacks.onViewAs?.(viewed);
-        });
+        viewAsBtn.disabled = readOnly;
+        if (!readOnly) {
+          viewAsBtn.addEventListener('click', () => {
+            const viewed = { ...target };
+            this.close();
+            this.callbacks.onViewAs?.(viewed);
+          });
+        }
         actions.appendChild(viewAsBtn);
       }
 
       const createLinkBtn = makeLabeledButton(
-        'key',
+        'refresh',
         'Create new link',
         'Create new link',
         16,
         'tool-btn labeled danger',
       );
       createLinkBtn.type = 'button';
-      createLinkBtn.addEventListener('click', () => {
-        void this.createNewLink(createLinkBtn);
-      });
+      createLinkBtn.disabled = readOnly;
+      if (!readOnly) {
+        createLinkBtn.addEventListener('click', () => {
+          void this.createNewLink(createLinkBtn);
+        });
+      }
       actions.appendChild(createLinkBtn);
 
       if (this.createdLink) {
@@ -258,11 +282,19 @@ export class PlayerSettingsModal {
     const shortcutsSec = el('section', 'modal-section');
     shortcutsSec.appendChild(el('h3', 'section-title', 'Keyboard Shortcuts'));
     this.shortcutEditor = buildShortcutEditor(target.id);
+    if (readOnly) {
+      this.shortcutEditor.element
+        .querySelectorAll<HTMLButtonElement>('button')
+        .forEach((btn) => {
+          btn.disabled = true;
+        });
+    }
     shortcutsSec.appendChild(this.shortcutEditor.element);
     this.body.appendChild(shortcutsSec);
   }
 
   private async copySelfLink(): Promise<void> {
+    if (this.api.isViewingAs()) return;
     const ok = await copyText(playerUrl(this.callbacks.getSelfToken()));
     if (!ok) {
       this.notice = 'Copy failed. Check clipboard permissions and try again.';
@@ -274,6 +306,7 @@ export class PlayerSettingsModal {
     input: HTMLInputElement,
     btn: HTMLButtonElement,
   ): Promise<void> {
+    if (this.api.isViewingAs()) return;
     const target = this.target;
     if (!target) return;
     const username = input.value.trim();
@@ -298,6 +331,7 @@ export class PlayerSettingsModal {
   }
 
   private async createNewLink(btn: HTMLButtonElement): Promise<void> {
+    if (this.api.isViewingAs()) return;
     const target = this.target;
     if (!target) return;
     if (

@@ -162,6 +162,7 @@ export class GameView {
     currentSy: number;
     append: boolean;
   } | null = null;
+  private lastHoverScreen: { x: number; y: number } | null = null;
 
   private saveError = false;
   private pollError = false;
@@ -287,15 +288,23 @@ export class GameView {
     root.appendChild(this.container);
 
     this.engine = new CanvasEngine(this.canvas);
-    this.engine.onCameraChange = () => this.updateZoomBadge();
+    this.engine.onCameraChange = () => {
+      this.updateZoomBadge();
+      if (this.lastHoverScreen && !this.destroyed) {
+        this.handleHover(this.lastHoverScreen.x, this.lastHoverScreen.y);
+      }
+    };
     this.updateZoomBadge();
 
     this.toolbar = new Toolbar(this.bottomBar, this.tool, {
       onToolChange: (tool) => {
         const prevMode = this.tool.mode;
         this.tool = tool;
-        this.engine.setHoverCursor(null);
+        this.clearCanvasCursors();
         this.updateCursorClasses();
+        if (this.lastHoverScreen) {
+          this.handleHover(this.lastHoverScreen.x, this.lastHoverScreen.y);
+        }
         if (tool.mode !== 'select' && (prevMode === 'select' || this.selectedSeqs.size > 0)) {
           this.clearSelection();
         }
@@ -365,7 +374,7 @@ export class GameView {
       },
       onSelectCancel: () => this.handleSelectCancel(),
       onHover: (sx, sy) => this.handleHover(sx, sy),
-      onHoverLeave: () => this.engine.setHoverCursor(null),
+      onHoverLeave: () => this.handleHoverLeave(),
     });
 
     window.addEventListener('keydown', this.onKeyDown);
@@ -552,21 +561,24 @@ export class GameView {
     return !!this.meta && (this.meta.role === 'painter' || this.me.is_root);
   }
 
+  private isPainterRole(): boolean {
+    return !!this.meta && (this.meta.role === 'painter' || this.me.is_root);
+  }
+
   private updateCursorClasses(): void {
     const canDraw = this.canDrawCanvasNow();
     const brush =
       canDraw && (this.tool.mode === 'pen' || this.tool.mode === 'eraser');
+    const picker = canDraw && this.tool.mode === 'picker';
     this.canvas.classList.toggle('brush-cursor', brush);
-    this.canvas.classList.toggle(
-      'picker-cursor',
-      canDraw && this.tool.mode === 'picker',
-    );
+    this.canvas.classList.toggle('picker-cursor', picker);
     this.canvas.classList.toggle(
       'select-cursor',
       canDraw && this.tool.mode === 'select',
     );
     this.canvas.classList.toggle('pan-cursor', !canDraw);
     if (!brush) this.engine.setHoverCursor(null);
+    if (!picker) this.engine.setPickerCursor(null);
   }
 
   private canDrawCanvasNow(): boolean {
@@ -948,11 +960,10 @@ export class GameView {
       !!open &&
       open.author_id === this.me.id &&
       this.canPaint();
-    const showSettings =
-      !this.cameraMode && !this.isShareViewer && !this.api.isViewingAs();
+    const showSettings = !this.cameraMode && !this.isShareViewer;
     const drawingAvailable =
       !this.cameraMode &&
-      this.canPaint() &&
+      this.isPainterRole() &&
       viewingLatest &&
       (!open || open.author_id === this.me.id) &&
       !this.mural.isOpen();
@@ -961,7 +972,7 @@ export class GameView {
       cameraMode: this.cameraMode,
       canUndo: this.canUndoUi(),
       canRedo: this.canRedoUi(),
-      disabled: false,
+      disabled: this.api.isViewingAs(),
       cameraDisabled: this.pendingWrites > 0 || this.blockingOp,
     });
     this.finishTopBtn.style.display = showFinishTop ? '' : 'none';
@@ -1689,10 +1700,17 @@ export class GameView {
   }
 
   private handleHover(sx: number, sy: number): void {
+    this.lastHoverScreen = { x: sx, y: sy };
     if (!this.canDrawCanvasNow()) {
-      this.engine.setHoverCursor(null);
+      this.clearCanvasCursors();
       return;
     }
+    if (this.tool.mode === 'picker') {
+      this.engine.setHoverCursor(null);
+      this.engine.setPickerCursor({ x: sx, y: sy });
+      return;
+    }
+    this.engine.setPickerCursor(null);
     if (this.tool.mode !== 'pen' && this.tool.mode !== 'eraser') {
       this.engine.setHoverCursor(null);
       return;
@@ -1710,6 +1728,16 @@ export class GameView {
       erase: this.tool.mode === 'eraser',
       color: this.tool.mode === 'eraser' ? undefined : this.tool.color,
     });
+  }
+
+  private handleHoverLeave(): void {
+    this.lastHoverScreen = null;
+    this.clearCanvasCursors();
+  }
+
+  private clearCanvasCursors(): void {
+    this.engine.setHoverCursor(null);
+    this.engine.setPickerCursor(null);
   }
 
   private handlePickColor(screenX: number, screenY: number): void {
@@ -1734,6 +1762,8 @@ export class GameView {
     this.toolbar.setTool(this.tool);
     this.toolbar.rememberColor(picked);
     this.updateCursorClasses();
+    this.engine.setHoverCursor(null);
+    this.engine.setPickerCursor({ x: screenX, y: screenY });
   }
 
   // -------------------------------------------------------------- selection
@@ -2622,7 +2652,7 @@ export class GameView {
   }
 
   private openSettings(): void {
-    if (!this.meta || this.isShareViewer || this.api.isViewingAs()) return;
+    if (!this.meta || this.isShareViewer) return;
     this.settings.open(this.gameId, this.meta, this.me);
   }
 
@@ -2756,12 +2786,7 @@ export class GameView {
         }
         break;
       case 'settings':
-        if (
-          !this.cameraMode &&
-          !this.mural.isOpen() &&
-          !this.isShareViewer &&
-          !this.api.isViewingAs()
-        ) {
+        if (!this.cameraMode && !this.mural.isOpen() && !this.isShareViewer) {
           e.preventDefault();
           this.openSettings();
         }

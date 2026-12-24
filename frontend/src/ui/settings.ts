@@ -145,6 +145,8 @@ export class SettingsModal {
     const me = this.me;
     if (!meta || !me) return;
     const canHost = meta.is_host || me.is_root;
+    const readOnly = this.api.isViewingAs();
+    this.card.classList.toggle('is-readonly', readOnly);
     this.shortcutEditor?.destroy();
     this.shortcutEditor = null;
     this.clearTitleSaveTimer();
@@ -167,28 +169,33 @@ export class SettingsModal {
       titleInput.type = 'text';
       titleInput.value = meta.title;
       titleInput.maxLength = 100;
-      this.titleEscapeSync = bindTextInputEscape(titleInput).syncBaseline;
-      titleInput.addEventListener('input', () => {
-        this.scheduleTitleSave(titleInput.value);
-      });
-      titleInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
+      if (readOnly) {
+        titleInput.readOnly = true;
+        titleInput.setAttribute('aria-readonly', 'true');
+      } else {
+        this.titleEscapeSync = bindTextInputEscape(titleInput).syncBaseline;
+        titleInput.addEventListener('input', () => {
+          this.scheduleTitleSave(titleInput.value);
+        });
+        titleInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            this.clearTitleSaveTimer();
+            titleInput.blur();
+          }
+        });
+        titleInput.addEventListener('blur', () => {
           this.clearTitleSaveTimer();
-          titleInput.blur();
-        }
-      });
-      titleInput.addEventListener('blur', () => {
-        this.clearTitleSaveTimer();
-        if (!this.meta) return;
-        const trimmed = titleInput.value.trim();
-        if (!trimmed) {
-          titleInput.value = this.meta.title;
-          return;
-        }
-        if (trimmed !== this.meta.title) void this.saveTitle(trimmed);
-      });
-      this.titleInput = titleInput;
+          if (!this.meta) return;
+          const trimmed = titleInput.value.trim();
+          if (!trimmed) {
+            titleInput.value = this.meta.title;
+            return;
+          }
+          if (trimmed !== this.meta.title) void this.saveTitle(trimmed);
+        });
+        this.titleInput = titleInput;
+      }
       row.appendChild(titleInput);
       titleSec.appendChild(row);
     } else {
@@ -197,38 +204,39 @@ export class SettingsModal {
     this.body.appendChild(titleSec);
 
     // Generic spectator link.
-    const shareSec = el('section', 'modal-section sharing-section');
-    shareSec.appendChild(el('h3', 'section-title', 'Sharing'));
+    const shareSec = el('section', 'modal-section spectator-link-section');
+    shareSec.appendChild(el('h3', 'section-title', 'Spectator Link'));
     const shareUrl = playerUrl(meta.share_token);
-    const shareRow = el('div', 'row');
-    const shareInput = el('input', 'text-input link-input');
-    shareInput.type = 'text';
-    shareInput.readOnly = true;
-    shareInput.value = shareUrl;
-    bindTextInputEscape(shareInput);
-    shareRow.appendChild(shareInput);
-    const shareCopyBtn = makeIconButton(
+    const shareRow = el('div', 'row link-actions');
+    const shareCopyBtn = makeLabeledButton(
       'copy',
       'Copy spectator link',
+      'Copy spectator link',
       16,
-      'tool-btn icon-only small',
+      'tool-btn labeled primary',
     );
+    shareCopyBtn.type = 'button';
     shareCopyBtn.addEventListener('click', async () => {
       const ok = await copyText(shareUrl);
-      if (ok) this.flashCopyButton(shareCopyBtn, 'Copy spectator link');
+      if (ok) this.flashLabeledCopyButton(shareCopyBtn, 'Copy spectator link');
       else this.showCopyError();
     });
     shareRow.appendChild(shareCopyBtn);
     if (canHost) {
-      const newShareLinkBtn = makeIconButton(
-        'key',
-        'Create new link',
+      const newShareLinkBtn = makeLabeledButton(
+        'refresh',
+        'Create new spectator link',
+        'Create new spectator link',
         16,
-        'tool-btn icon-only small danger',
+        'tool-btn labeled danger',
       );
-      newShareLinkBtn.addEventListener('click', () => {
-        void this.createNewShareLink(newShareLinkBtn);
-      });
+      newShareLinkBtn.type = 'button';
+      newShareLinkBtn.disabled = readOnly;
+      if (!readOnly) {
+        newShareLinkBtn.addEventListener('click', () => {
+          void this.createNewShareLink(newShareLinkBtn);
+        });
+      }
       shareRow.appendChild(newShareLinkBtn);
     }
     shareSec.appendChild(shareRow);
@@ -258,14 +266,17 @@ export class SettingsModal {
         roleSelect.innerHTML =
           '<option value="painter">Painter</option><option value="spectator">Spectator</option>';
         roleSelect.value = member.role;
-        roleSelect.addEventListener('change', () => {
-          void this.doInvite(
-            member.username,
-            roleSelect.value as 'painter' | 'spectator',
-            false,
-            true,
-          );
-        });
+        roleSelect.disabled = readOnly;
+        if (!readOnly) {
+          roleSelect.addEventListener('change', () => {
+            void this.doInvite(
+              member.username,
+              roleSelect.value as 'painter' | 'spectator',
+              false,
+              true,
+            );
+          });
+        }
         controls.appendChild(roleSelect);
 
         const createdUrl = this.createdLinks.get(member.id);
@@ -291,9 +302,12 @@ export class SettingsModal {
             16,
             'tool-btn icon-only small danger',
           );
-          removeBtn.addEventListener('click', () => {
-            void this.doRemove(member.id, member.username);
-          });
+          removeBtn.disabled = readOnly;
+          if (!readOnly) {
+            removeBtn.addEventListener('click', () => {
+              void this.doRemove(member.id, member.username);
+            });
+          }
           controls.appendChild(removeBtn);
         }
         row.appendChild(controls);
@@ -315,17 +329,23 @@ export class SettingsModal {
           `Create “${this.pendingCreate.username}” & Invite`,
         );
         createBtn.type = 'button';
-        createBtn.addEventListener('click', () => {
-          const pending = this.pendingCreate;
-          if (!pending) return;
-          void this.doInvite(pending.username, pending.role, true);
-        });
+        createBtn.disabled = readOnly;
+        if (!readOnly) {
+          createBtn.addEventListener('click', () => {
+            const pending = this.pendingCreate;
+            if (!pending) return;
+            void this.doInvite(pending.username, pending.role, true);
+          });
+        }
         const cancelBtn = el('button', 'tool-btn', 'Cancel');
         cancelBtn.type = 'button';
-        cancelBtn.addEventListener('click', () => {
-          this.pendingCreate = null;
-          this.render();
-        });
+        cancelBtn.disabled = readOnly;
+        if (!readOnly) {
+          cancelBtn.addEventListener('click', () => {
+            this.pendingCreate = null;
+            this.render();
+          });
+        }
         confirmBox.appendChild(createBtn);
         confirmBox.appendChild(cancelBtn);
         memberList.appendChild(confirmBox);
@@ -357,22 +377,27 @@ export class SettingsModal {
       nameInput.type = 'text';
       nameInput.placeholder = 'Invite by username';
       nameInput.maxLength = 64;
+      nameInput.disabled = readOnly;
       bindTextInputEscape(nameInput);
       const roleSelect = el('select', 'select-input');
       roleSelect.innerHTML =
         '<option value="painter">Painter</option><option value="spectator">Spectator</option>';
+      roleSelect.disabled = readOnly;
       const inviteBtn = el('button', 'tool-btn primary', 'Invite');
       inviteBtn.type = 'submit';
+      inviteBtn.disabled = readOnly;
       inviteForm.appendChild(nameInput);
       inviteForm.appendChild(roleSelect);
       inviteForm.appendChild(inviteBtn);
-      inviteForm.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const username = nameInput.value.trim();
-        if (!username) return;
-        const role = roleSelect.value as 'painter' | 'spectator';
-        void this.doInvite(username, role, false);
-      });
+      if (!readOnly) {
+        inviteForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const username = nameInput.value.trim();
+          if (!username) return;
+          const role = roleSelect.value as 'painter' | 'spectator';
+          void this.doInvite(username, role, false);
+        });
+      }
       memberList.appendChild(inviteForm);
     }
     membersSec.appendChild(memberList);
@@ -388,9 +413,12 @@ export class SettingsModal {
         const checkbox = document.createElement('input');
         checkbox.type = 'checkbox';
         checkbox.checked = meta.show_erased_strokes;
-        checkbox.addEventListener('change', () => {
-          void this.updateGameOptions(checkbox.checked);
-        });
+        checkbox.disabled = readOnly;
+        if (!readOnly) {
+          checkbox.addEventListener('change', () => {
+            void this.updateGameOptions(checkbox.checked);
+          });
+        }
         optionLabel.appendChild(checkbox);
         const optionText = el('span', 'checkbox-row-text');
         optionText.appendChild(
@@ -411,15 +439,23 @@ export class SettingsModal {
       const otherMembers = meta.members.filter((m) => !m.is_host);
       const transferBtn = el('button', 'tool-btn', 'Transfer Host');
       transferBtn.type = 'button';
-      transferBtn.disabled = otherMembers.length === 0;
-      transferBtn.addEventListener('click', () => this.openTransferModal());
+      transferBtn.disabled =
+        readOnly || (!me.is_root && otherMembers.length === 0);
+      if (!readOnly) {
+        transferBtn.addEventListener('click', () => {
+          void this.openTransferModal();
+        });
+      }
       actions.appendChild(transferBtn);
 
       const deleteBtn = el('button', 'tool-btn danger', 'Delete Game');
       deleteBtn.type = 'button';
-      deleteBtn.addEventListener('click', () => {
-        void this.doDeleteGame();
-      });
+      deleteBtn.disabled = readOnly;
+      if (!readOnly) {
+        deleteBtn.addEventListener('click', () => {
+          void this.doDeleteGame();
+        });
+      }
       actions.appendChild(deleteBtn);
       hostSec.appendChild(actions);
       this.body.appendChild(hostSec);
@@ -431,6 +467,13 @@ export class SettingsModal {
     this.shortcutEditor = buildShortcutEditor(me.id, () => {
       this.callbacks.onShortcutsChanged?.();
     });
+    if (readOnly) {
+      this.shortcutEditor.element
+        .querySelectorAll<HTMLButtonElement>('button')
+        .forEach((btn) => {
+          btn.disabled = true;
+        });
+    }
     shortcutsSec.appendChild(this.shortcutEditor.element);
     this.body.appendChild(shortcutsSec);
   }
@@ -446,14 +489,17 @@ export class SettingsModal {
     }, 1500);
   }
 
-  private flashLabeledCopyButton(btn: HTMLButtonElement, title: string): void {
+  private flashLabeledCopyButton(
+    btn: HTMLButtonElement,
+    originalLabel: string,
+  ): void {
     const label = btn.querySelector<HTMLSpanElement>('.btn-label');
     if (label) label.textContent = 'Copied';
     btn.title = 'Copied';
     window.setTimeout(() => {
       if (btn.isConnected) {
-        if (label) label.textContent = 'Copy sign-in link';
-        btn.title = title;
+        if (label) label.textContent = originalLabel;
+        btn.title = originalLabel;
       }
     }, 1500);
   }
@@ -467,11 +513,12 @@ export class SettingsModal {
   }
 
   private async createNewShareLink(btn: HTMLButtonElement): Promise<void> {
+    if (this.api.isViewingAs()) return;
     if (
       !(await confirmDialog({
-        title: 'Create new link',
+        title: 'Create new spectator link',
         message: 'Create a new spectator link? Your previous spectator link will stop working.',
-        confirmLabel: 'Create New Link',
+        confirmLabel: 'Create New Spectator Link',
         danger: true,
       }))
     ) {
@@ -488,10 +535,27 @@ export class SettingsModal {
     }
   }
 
-  private openTransferModal(): void {
+  private async openTransferModal(): Promise<void> {
     const meta = this.meta;
-    if (!meta) return;
-    const otherMembers = meta.members.filter((m) => !m.is_host);
+    const me = this.me;
+    if (!meta || !me || this.api.isViewingAs()) return;
+    let candidates = meta.members
+      .filter((m) => !m.is_host)
+      .map((m) => ({ id: m.id, username: m.username }));
+    if (me.is_root) {
+      try {
+        const players = await this.api.listPlayers();
+        const hostId = meta.members.find((m) => m.is_host)?.id;
+        candidates = players
+          .filter((p) => p.id !== hostId)
+          .map((p) => ({ id: p.id, username: p.username }));
+      } catch (err) {
+        this.notice = { text: errorMessage(err), tone: 'error' };
+        this.render();
+        return;
+      }
+    }
+    if (!this.openFlag || this.api.isViewingAs()) return;
     this.transferOverlay.innerHTML = '';
     const card = el('div', 'modal-card modal-card-small');
     card.tabIndex = -1;
@@ -512,10 +576,10 @@ export class SettingsModal {
       ),
     );
     const select = el('select', 'select-input transfer-select');
-    for (const m of otherMembers) {
+    for (const candidate of candidates) {
       const opt = document.createElement('option');
-      opt.value = String(m.id);
-      opt.textContent = m.username;
+      opt.value = String(candidate.id);
+      opt.textContent = candidate.username;
       select.appendChild(opt);
     }
     body.appendChild(select);
@@ -528,7 +592,7 @@ export class SettingsModal {
     cancelBtn.addEventListener('click', () => this.closeTransferModal());
     const confirmBtn = el('button', 'tool-btn primary', 'Confirm Transfer');
     confirmBtn.type = 'button';
-    confirmBtn.disabled = otherMembers.length === 0;
+    confirmBtn.disabled = candidates.length === 0;
     confirmBtn.addEventListener('click', () => {
       if (!select.value) return;
       confirmBtn.disabled = true;
@@ -562,6 +626,7 @@ export class SettingsModal {
   }
 
   private scheduleTitleSave(value: string): void {
+    if (this.api.isViewingAs()) return;
     this.clearTitleSaveTimer();
     const trimmed = value.trim();
     if (!this.meta || !trimmed || trimmed === this.meta.title) return;
@@ -584,6 +649,7 @@ export class SettingsModal {
   }
 
   private async saveTitle(title: string): Promise<void> {
+    if (this.api.isViewingAs()) return;
     if (!this.meta) return;
     const trimmed = title.trim();
     if (!trimmed || trimmed === this.meta.title) return;
@@ -617,6 +683,7 @@ export class SettingsModal {
   }
 
   private async updateGameOptions(showErased: boolean): Promise<void> {
+    if (this.api.isViewingAs()) return;
     try {
       await this.api.patchGame(this.gameId, {
         show_erased_strokes: showErased,
@@ -635,6 +702,7 @@ export class SettingsModal {
     createIfMissing: boolean,
     roleChange = false,
   ): Promise<void> {
+    if (this.api.isViewingAs()) return;
     try {
       const res = await this.api.invite(
         this.gameId,
@@ -669,6 +737,7 @@ export class SettingsModal {
   }
 
   private async doRemove(playerId: number, username: string): Promise<void> {
+    if (this.api.isViewingAs()) return;
     if (
       !(await confirmDialog({
         title: 'Remove player',
@@ -690,6 +759,7 @@ export class SettingsModal {
   }
 
   private async doTransferHost(playerId: number): Promise<void> {
+    if (this.api.isViewingAs()) return;
     await this.api.patchGame(this.gameId, { host_player_id: playerId });
     this.closeTransferModal();
     this.notice = null;
@@ -697,6 +767,7 @@ export class SettingsModal {
   }
 
   private async doDeleteGame(): Promise<void> {
+    if (this.api.isViewingAs()) return;
     if (
       !(await confirmDialog({
         title: 'Delete game',

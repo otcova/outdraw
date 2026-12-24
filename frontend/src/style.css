@@ -170,7 +170,8 @@ select {
   min-width: 110px;
 }
 .select-input:disabled,
-.text-input:disabled {
+.text-input:disabled,
+.text-input[readonly] {
   background: #f4f2ec;
   color: var(--muted);
   opacity: 0.85;
@@ -611,7 +612,7 @@ select {
   cursor: none;
 }
 .draw-canvas.picker-cursor {
-  cursor: copy;
+  cursor: none;
 }
 .draw-canvas.select-cursor {
   cursor: default;
@@ -1039,7 +1040,21 @@ select {
   overflow: hidden;
   background: var(--cp-hue, #f00);
   touch-action: none;
-  cursor: crosshair;
+  cursor: none;
+}
+.cp-sv-cursor {
+  position: absolute;
+  display: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid #111827;
+  box-shadow:
+    0 0 0 2.5px rgba(255, 255, 255, 0.9),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 3;
 }
 .cp-sv-white {
   position: absolute;
@@ -1609,10 +1624,6 @@ select {
   font-size: 14px;
   line-height: 1.5;
   color: #3b3a35;
-}
-.sharing-section .link-input {
-  flex: 1 1 150px;
-  min-width: 0;
 }
 .modal-head {
   display: flex;

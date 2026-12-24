@@ -70,9 +70,18 @@ test('session persistence, URL scrubbing, clear errors and forget device', async
   // An invalid URL token preserves a valid saved session and explains why.
   await bootUrl(page, `${base}/#aaaaaaaaaaaaaaaaaaaaaa`);
   await expect(page.locator('.folder-username')).toHaveText(first.username);
-  await expect(page.locator('.app-notice')).toContainText(
-    `still signed in as ${first.username}`,
+  const signInPrompt = page.getByRole('alertdialog', { name: 'Sign-in link' });
+  await expect(signInPrompt).toBeVisible();
+  await expect(signInPrompt).toContainText(
+    `That sign-in link didn't work - you're still signed in as ${first.username}.`,
   );
+  const promptBox = await signInPrompt.boundingBox();
+  const viewport = page.viewportSize();
+  if (!promptBox || !viewport) throw new Error('Prompt or viewport missing');
+  expect(Math.abs(promptBox.x + promptBox.width / 2 - viewport.width / 2)).toBeLessThan(4);
+  expect(Math.abs(promptBox.y + promptBox.height / 2 - viewport.height / 2)).toBeLessThan(4);
+  await signInPrompt.getByRole('button', { name: 'Continue' }).click();
+  await expect(signInPrompt).toHaveCount(0);
   expect(new URL(page.url()).hash).toBe('');
   expect(
     await page.evaluate(() => localStorage.getItem('outdraw.playerToken')),
@@ -134,24 +143,54 @@ test('root view-as is read-only and Exit restores the root session', async ({
   const banner = page.locator('.view-as-banner');
   await expect(banner).toContainText(`Viewing as ${bob.username} (read-only)`);
   await expect(page.locator('.folder-username')).toHaveText(bob.username);
-  await expect(page.getByRole('button', { name: 'New Game' })).toHaveCount(0);
+  const newGameBtn = page.getByRole('button', { name: 'New Game' });
+  await expect(newGameBtn).toBeVisible();
+  await expect(newGameBtn).toBeDisabled();
   await expect(page.locator('.root-panel')).toHaveCount(0);
   expect(
     await page.evaluate(() => localStorage.getItem('outdraw.playerToken')),
   ).toBe(root);
 
+  // Settings are visible in view-as mode, but all editing controls are locked.
+  await page.locator('button[title="Player settings"]').click();
+  const playerSettings = page.getByRole('dialog', { name: 'Player Settings' });
+  await expect(playerSettings).toBeVisible();
+  await expect(playerSettings.locator('input.text-input')).toHaveAttribute('readonly', '');
+  await expect(playerSettings.locator('button[title="Save username"]')).toBeDisabled();
+  await expect(playerSettings.getByRole('button', { name: 'Copy my sign-in link' })).toBeDisabled();
+  await expect(playerSettings.getByRole('button', { name: 'Create new link' })).toBeDisabled();
+  await expect(playerSettings.getByRole('button', { name: 'Forget this device' })).toBeDisabled();
+  await playerSettings.locator('button[title="Close"]').click();
+
   await page.locator('.game-card', { hasText: gameTitle }).click();
   await expect(page.locator('.draw-canvas')).toBeVisible();
   await expect(page.locator('.top-finish-btn')).toBeHidden();
-  await expect(
-    page.locator('.game-top-left button[title^="Settings"]'),
-  ).toBeHidden();
-  await expect(page.locator('.bottom-bar .toolbar')).toBeHidden();
+  const gameSettingsBtn = page.locator('.game-top-left button[title^="Settings"]');
+  await expect(gameSettingsBtn).toBeVisible();
+  const readOnlyToolbar = page.locator('.bottom-bar .toolbar');
+  await expect(readOnlyToolbar).toBeVisible();
+  await expect(readOnlyToolbar.getByRole('button', { name: /^Pen/ })).toBeDisabled();
+  await expect(readOnlyToolbar.getByRole('button', { name: /^Eraser/ })).toBeDisabled();
   expect(
     await page
       .locator('.draw-canvas')
       .evaluate((el) => getComputedStyle(el).cursor),
   ).toBe('grab');
+
+  await gameSettingsBtn.click();
+  const readOnlySettings = page.getByRole('dialog', { name: 'Game Settings' });
+  await expect(readOnlySettings).toBeVisible();
+  await expect(readOnlySettings.locator('input.text-input').first()).toHaveAttribute('readonly', '');
+  await expect(
+    readOnlySettings.getByRole('button', { name: 'Create new spectator link' }),
+  ).toBeDisabled();
+  await expect(
+    readOnlySettings.getByRole('button', { name: 'Delete Game' }),
+  ).toBeDisabled();
+  await expect(
+    readOnlySettings.getByRole('button', { name: 'Copy spectator link' }),
+  ).toBeEnabled();
+  await readOnlySettings.locator('button[title="Close"]').click();
 
   // Exiting from the game reloads the current game as Root.
   await banner.getByRole('button', { name: 'Exit' }).click();
@@ -170,7 +209,7 @@ test('root view-as is read-only and Exit restores the root session', async ({
   await expect(page.locator('.view-as-banner')).toHaveCount(0);
   await expect(page.locator('.folder-username')).toHaveText('admin');
   await expect(page.locator('.root-panel')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'New Game' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'New Game' })).toBeEnabled();
 
   // View-as state is in memory only; reloading returns to Root.
   await page.locator(`button[title="Settings for ${bob.username}"]`).click();
@@ -190,6 +229,10 @@ test('non-root host settings gate and canvas cursor modes', async ({
   await createGame(request, host.token, `Host Game ${Date.now()}`);
 
   await page.goto(`/#${host.token}`);
+  const warnings: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.text().includes('willReadFrequently')) warnings.push(msg.text());
+  });
   const canvas = page.locator('.draw-canvas');
   await expect(canvas).toBeVisible();
   await expect(canvas).toHaveClass(/brush-cursor/);
@@ -200,6 +243,27 @@ test('non-root host settings gate and canvas cursor modes', async ({
   await expect(
     gameSettings.getByText('Show erased strokes in animations'),
   ).toHaveCount(0);
+  await expect(
+    gameSettings.getByRole('heading', { name: 'Spectator Link' }),
+  ).toBeVisible();
+  await expect(
+    gameSettings.getByRole('heading', { name: 'Sharing' }),
+  ).toHaveCount(0);
+  await expect(gameSettings.locator('.spectator-link-section input')).toHaveCount(0);
+  await expect(
+    gameSettings.getByRole('button', { name: 'Copy spectator link' }),
+  ).toBeVisible();
+  const createSpectatorBtn = gameSettings.getByRole('button', {
+    name: 'Create new spectator link',
+  });
+  await expect(createSpectatorBtn).toBeVisible();
+  await expect(createSpectatorBtn.locator('svg polyline')).not.toHaveCount(0);
+  await createSpectatorBtn.click();
+  const createConfirm = page.getByRole('dialog', {
+    name: 'Create new spectator link',
+  });
+  await expect(createConfirm).toBeVisible();
+  await createConfirm.getByRole('button', { name: 'Cancel' }).click();
   await gameSettings.locator('button[title="Close"]').click();
 
   const box = await canvas.boundingBox();
@@ -218,6 +282,27 @@ test('non-root host settings gate and canvas cursor modes', async ({
 
   await page.keyboard.press('i');
   await expect(canvas).toHaveClass(/picker-cursor/);
+  expect(
+    await canvas.evaluate((el) => getComputedStyle(el).cursor),
+  ).toBe('none');
+  await page.mouse.move(center.x + 8, center.y + 4);
+  await page.mouse.move(center.x + 10, center.y + 6);
+
+  // Middle-button drag repeatedly picks without triggering readback warnings.
+  await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(center.x + 60, center.y + 20, { steps: 12 });
+  await page.mouse.move(center.x - 50, center.y - 20, { steps: 12 });
+  await page.mouse.up({ button: 'middle' });
+  expect(warnings).toEqual([]);
+
+  // Ctrl+wheel zooms gently instead of jumping several hundred percent.
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -100);
+  await page.keyboard.up('Control');
+  const zoomAfterWheel = await page.locator('.canvas-zoom-btn').textContent();
+  const zoomPercent = Number.parseInt(zoomAfterWheel ?? '', 10);
+  expect(zoomPercent).toBeGreaterThan(100);
+  expect(zoomPercent).toBeLessThan(150);
 
   await page.keyboard.press('b');
   await expect(canvas).toHaveClass(/brush-cursor/);
@@ -233,4 +318,30 @@ test('non-root host settings gate and canvas cursor modes', async ({
   expect(
     await canvas.evaluate((el) => getComputedStyle(el).cursor),
   ).toBe('none');
+});
+
+test('root admin can transfer host of any game', async ({ page, request }) => {
+  const root = rootToken();
+  const bob = await createPlayer(request, root, 'transfer-bob');
+  const carol = await createPlayer(request, root, 'transfer-carol');
+  const title = `Transfer Game ${Date.now()}`;
+  const gameId = await createGame(request, bob.token, title);
+
+  await page.goto(`/#${root}`);
+  await expect(page.locator('.root-panel')).toBeVisible();
+  await page.locator(`button[title="Transfer host for ${title}"]`).click();
+  const modal = page.getByRole('dialog', { name: 'Transfer Host' });
+  await expect(modal).toBeVisible();
+  await modal.locator('select').selectOption(String(carol.id));
+  await modal.getByRole('button', { name: 'Confirm Transfer' }).click();
+  await expect(modal).toHaveCount(0);
+  await expect(
+    page.locator('.root-row', { hasText: title }).getByText(`host ${carol.username}`),
+  ).toBeVisible();
+
+  const metaRes = await request.get(`${apiBase}/api/games/${gameId}/meta`, {
+    headers: { Authorization: `Bearer ${carol.token}` },
+  });
+  expect(metaRes.ok()).toBeTruthy();
+  expect((await metaRes.json()).is_host).toBe(true);
 });

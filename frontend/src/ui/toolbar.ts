@@ -247,6 +247,7 @@ export class Toolbar {
   private pickerAlpha = 255;
   private pickerSv!: HTMLDivElement;
   private pickerSvThumb!: HTMLSpanElement;
+  private pickerSvCursor!: HTMLSpanElement;
   private pickerHue!: HTMLInputElement;
   private pickerAlphaInput!: HTMLInputElement;
   private pickerAlphaLabel!: HTMLSpanElement;
@@ -548,12 +549,18 @@ export class Toolbar {
     const satLayer = el('div', 'cp-sv-white');
     const valLayer = el('div', 'cp-sv-black');
     this.pickerSvThumb = el('span', 'cp-sv-thumb');
+    this.pickerSvCursor = el('span', 'cp-sv-cursor');
     this.pickerSv.appendChild(satLayer);
     this.pickerSv.appendChild(valLayer);
     this.pickerSv.appendChild(this.pickerSvThumb);
+    this.pickerSv.appendChild(this.pickerSvCursor);
+    this.pickerSv.addEventListener('pointerenter', (e) => {
+      this.positionPickerSvCursor(e);
+    });
     this.pickerSv.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       this.pickerDragging = true;
+      this.positionPickerSvCursor(e);
       try {
         this.pickerSv.setPointerCapture(e.pointerId);
       } catch {
@@ -562,18 +569,24 @@ export class Toolbar {
       this.updatePickerFromSvEvent(e);
     });
     this.pickerSv.addEventListener('pointermove', (e) => {
+      this.positionPickerSvCursor(e);
       if (this.pickerDragging) this.updatePickerFromSvEvent(e);
     });
     this.pickerSv.addEventListener('pointerup', (e) => {
       this.pickerDragging = false;
+      if (e.pointerType === 'touch') this.pickerSvCursor.style.display = 'none';
       try {
         this.pickerSv.releasePointerCapture(e.pointerId);
       } catch {
         // ignore
       }
     });
+    this.pickerSv.addEventListener('pointerleave', () => {
+      if (!this.pickerDragging) this.pickerSvCursor.style.display = 'none';
+    });
     this.pickerSv.addEventListener('pointercancel', () => {
       this.pickerDragging = false;
+      this.pickerSvCursor.style.display = 'none';
     });
     this.colorPickerPopover.appendChild(this.pickerSv);
 
@@ -652,6 +665,15 @@ export class Toolbar {
     this.applySize(parsed, true);
   }
 
+  private positionPickerSvCursor(e: PointerEvent): void {
+    const rect = this.pickerSv.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+    this.pickerSvCursor.style.left = `${x}px`;
+    this.pickerSvCursor.style.top = `${y}px`;
+    this.pickerSvCursor.style.display = 'block';
+  }
+
   private updatePickerFromSvEvent(e: PointerEvent): void {
     const rect = this.pickerSv.getBoundingClientRect();
     const s = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -715,6 +737,8 @@ export class Toolbar {
 
   private closeColorPicker(): void {
     this.colorPickerPopover.style.display = 'none';
+    this.pickerDragging = false;
+    this.pickerSvCursor.style.display = 'none';
   }
 
   private addPickerColor(): void {

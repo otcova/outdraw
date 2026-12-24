@@ -9,7 +9,7 @@ import { brandMarkup, makeIconButton, makeLabeledButton } from './icons';
 import { PlayerSettingsModal } from './playerSettings';
 import { eventToBinding, loadShortcuts } from './shortcuts';
 import { confirmDialog } from './confirm';
-import { bindTextInputEscape, configureDialog, copyText, el, formatRelativeTime, playerUrl, restoreFocus } from './utils';
+import { bindTextInputEscape, configureDialog, copyText, el, focusFirstIn, formatRelativeTime, playerUrl, restoreFocus } from './utils';
 import { RealtimeClient } from '../realtime';
 
 export interface FolderCallbacks {
@@ -50,6 +50,10 @@ export class FolderView {
   private rootGamesEl: HTMLDivElement | null = null;
   private rootNoticeEl: HTMLDivElement | null = null;
   private rootNotice: { text: string; tone: 'ok' | 'error' | 'info'; link?: string } | null = null;
+  private rootPlayers: PlayerListItem[] = [];
+  private rootTransferOverlay: HTMLDivElement | null = null;
+  private rootTransferKey: ((e: KeyboardEvent) => void) | null = null;
+  private rootTransferPreviousFocus: Element | null = null;
 
   private isViewingAs(): boolean {
     return this.api.isViewingAs();
@@ -86,11 +90,9 @@ export class FolderView {
     if (this.me.is_root) {
       userWrap.appendChild(el('span', 'badge root-badge', 'Root Admin'));
     }
-    if (!this.isViewingAs()) {
-      const settingsBtn = makeIconButton('settings', 'Player settings', 16, 'icon-btn');
-      settingsBtn.addEventListener('click', () => this.openSelfPlayerSettings());
-      userWrap.appendChild(settingsBtn);
-    }
+    const settingsBtn = makeIconButton('settings', 'Player settings', 16, 'icon-btn');
+    settingsBtn.addEventListener('click', () => this.openSelfPlayerSettings());
+    userWrap.appendChild(settingsBtn);
     header.appendChild(userWrap);
     page.appendChild(header);
 
@@ -109,17 +111,18 @@ export class FolderView {
     const gamesSec = el('section', 'folder-section');
     const gamesHead = el('div', 'folder-section-head');
     gamesHead.appendChild(el('h2', 'folder-section-title', 'Your Games'));
+    const newGameBtn = makeLabeledButton(
+      'plus',
+      'New Game',
+      'Start a new game',
+      18,
+      'tool-btn labeled primary',
+    );
+    newGameBtn.disabled = this.isViewingAs();
     if (!this.isViewingAs()) {
-      const newGameBtn = makeLabeledButton(
-        'plus',
-        'New Game',
-        'Start a new game',
-        18,
-        'tool-btn labeled primary',
-      );
       newGameBtn.addEventListener('click', () => this.openNewGameModal());
-      gamesHead.appendChild(newGameBtn);
     }
+    gamesHead.appendChild(newGameBtn);
     gamesSec.appendChild(gamesHead);
     this.gamesListEl = el('div', 'games-list');
     gamesSec.appendChild(this.gamesListEl);
@@ -128,7 +131,7 @@ export class FolderView {
     this.renderGames();
 
     // Root panel.
-    if (this.me.is_root && !this.isViewingAs()) {
+    if (this.me.is_root) {
       this.buildRootPanel(main);
       void this.loadRootData();
     }
@@ -189,6 +192,7 @@ export class FolderView {
       window.clearTimeout(this.realtimeDebounce);
       this.realtimeDebounce = null;
     }
+    this.closeRootTransferModal();
     this.playerSettingsModal?.destroy();
     this.playerSettingsModal = null;
     window.removeEventListener('keydown', this.onKeyDown);
@@ -210,7 +214,7 @@ export class FolderView {
       this.updateHeader();
       this.renderInvitations();
       this.renderGames();
-      if (this.me.is_root && !this.isViewingAs()) await this.loadRootData();
+      if (this.me.is_root) await this.loadRootData();
     } catch {
       // A transient notification failure should not disturb the folder view.
     }
@@ -229,7 +233,7 @@ export class FolderView {
 
   private onKeyDown = (e: KeyboardEvent) => {
     if (this.playerSettingsModal?.isOpen()) return;
-    if (this.isViewingAs()) return;
+    if (this.rootTransferOverlay) return;
     if (e.key === 'Escape') {
       if (this.newGameOverlay.style.display !== 'none') this.closeNewGameModal();
       return;
@@ -302,6 +306,7 @@ export class FolderView {
   }
 
   private openNewGameModal(): void {
+    if (this.isViewingAs()) return;
     this.previousNewGameFocus = document.activeElement;
     this.newGameError.style.display = 'none';
     this.newGameError.textContent = '';
@@ -341,8 +346,8 @@ export class FolderView {
     meta.appendChild(el('span', `badge role-${invitation.role}`, invitation.role));
     info.appendChild(meta);
     card.appendChild(info);
-    if (this.isViewingAs()) return card;
 
+    const viewingAs = this.isViewingAs();
     const actions = el('div', 'row invitation-actions');
     const acceptBtn = makeIconButton(
       'check',
@@ -350,18 +355,24 @@ export class FolderView {
       16,
       'tool-btn icon-only small primary',
     );
-    acceptBtn.addEventListener('click', () => {
-      void this.respondToInvitation(invitation, true, acceptBtn, declineBtn);
-    });
+    acceptBtn.disabled = viewingAs;
+    if (!viewingAs) {
+      acceptBtn.addEventListener('click', () => {
+        void this.respondToInvitation(invitation, true, acceptBtn, declineBtn);
+      });
+    }
     const declineBtn = makeIconButton(
       'close',
       'Decline invitation',
       16,
       'tool-btn icon-only small danger',
     );
-    declineBtn.addEventListener('click', () => {
-      void this.respondToInvitation(invitation, false, acceptBtn, declineBtn);
-    });
+    declineBtn.disabled = viewingAs;
+    if (!viewingAs) {
+      declineBtn.addEventListener('click', () => {
+        void this.respondToInvitation(invitation, false, acceptBtn, declineBtn);
+      });
+    }
     actions.appendChild(acceptBtn);
     actions.appendChild(declineBtn);
     card.appendChild(actions);
@@ -374,6 +385,7 @@ export class FolderView {
     acceptBtn: HTMLButtonElement,
     declineBtn: HTMLButtonElement,
   ): Promise<void> {
+    if (this.isViewingAs()) return;
     acceptBtn.disabled = true;
     declineBtn.disabled = true;
     try {
@@ -434,6 +446,7 @@ export class FolderView {
   }
 
   private async handleCreateGame(btn: HTMLButtonElement): Promise<void> {
+    if (this.isViewingAs()) return;
     const title = this.newGameInput.value.trim();
     if (!title) {
       this.newGameError.textContent = 'Enter a game title.';
@@ -469,30 +482,36 @@ export class FolderView {
 
     // Players subsection.
     panel.appendChild(el('h3', 'folder-subtitle', 'Players'));
+    const viewingAs = this.isViewingAs();
     const createPlayerForm = el('form', 'row root-form');
     const playerNameInput = el('input', 'text-input');
     playerNameInput.type = 'text';
     playerNameInput.placeholder = 'New player username';
     playerNameInput.maxLength = 64;
-    bindTextInputEscape(playerNameInput);
+    playerNameInput.disabled = viewingAs;
+    if (!viewingAs) bindTextInputEscape(playerNameInput);
     const rootCheck = el('label', 'checkbox-label');
     const rootCheckbox = el('input');
     rootCheckbox.type = 'checkbox';
+    rootCheckbox.disabled = viewingAs;
     rootCheck.appendChild(rootCheckbox);
     rootCheck.appendChild(el('span', '', 'Root Admin'));
     const createPlayerBtn = el('button', 'tool-btn', 'Create Player');
     createPlayerBtn.type = 'submit';
+    createPlayerBtn.disabled = viewingAs;
     createPlayerForm.appendChild(playerNameInput);
     createPlayerForm.appendChild(rootCheck);
     createPlayerForm.appendChild(createPlayerBtn);
-    createPlayerForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      void this.handleCreatePlayer(
-        playerNameInput,
-        rootCheckbox.checked,
-        createPlayerBtn,
-      );
-    });
+    if (!viewingAs) {
+      createPlayerForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        void this.handleCreatePlayer(
+          playerNameInput,
+          rootCheckbox.checked,
+          createPlayerBtn,
+        );
+      });
+    }
     panel.appendChild(createPlayerForm);
 
     this.rootPlayersEl = el('div', 'root-list');
@@ -557,6 +576,7 @@ export class FolderView {
   }
 
   private renderRootPlayers(players: PlayerListItem[]): void {
+    this.rootPlayers = players;
     if (!this.rootPlayersEl) return;
     this.rootPlayersEl.innerHTML = '';
     for (const player of players) {
@@ -615,19 +635,141 @@ export class FolderView {
       );
       openBtn.addEventListener('click', () => this.callbacks.onOpenGame(game.id));
       controls.appendChild(openBtn);
+      const transferBtn = makeIconButton(
+        'user',
+        `Transfer host for ${game.title}`,
+        16,
+        'tool-btn icon-only small',
+      );
+      transferBtn.disabled = this.isViewingAs();
+      if (!this.isViewingAs()) {
+        transferBtn.addEventListener('click', () => {
+          this.openRootTransferModal(game);
+        });
+      }
+      controls.appendChild(transferBtn);
       const delBtn = makeIconButton(
         'trash',
         'Delete game',
         16,
         'tool-btn icon-only small danger',
       );
-      delBtn.addEventListener('click', () => {
-        void this.handleRootDeleteGame(game, delBtn);
-      });
+      delBtn.disabled = this.isViewingAs();
+      if (!this.isViewingAs()) {
+        delBtn.addEventListener('click', () => {
+          void this.handleRootDeleteGame(game, delBtn);
+        });
+      }
       controls.appendChild(delBtn);
       row.appendChild(controls);
       this.rootGamesEl.appendChild(row);
     }
+  }
+
+  private openRootTransferModal(game: GameListItem): void {
+    if (this.isViewingAs()) return;
+    this.closeRootTransferModal();
+    const candidates = this.rootPlayers.filter(
+      (player) => player.id !== game.host_player_id,
+    );
+    this.rootTransferPreviousFocus = document.activeElement;
+    const overlay = el('div', 'modal-overlay');
+    const card = el('div', 'modal-card modal-card-small');
+    card.tabIndex = -1;
+    const head = el('div', 'modal-head');
+    const title = el('h2', 'modal-title', 'Transfer Host');
+    head.appendChild(title);
+    const closeBtn = makeIconButton('close', 'Close', 18, 'icon-btn');
+    closeBtn.addEventListener('click', () => this.closeRootTransferModal());
+    head.appendChild(closeBtn);
+    card.appendChild(head);
+
+    const body = el('div', 'modal-body');
+    body.appendChild(
+      el(
+        'p',
+        'transfer-warning',
+        `Choose the next host for “${game.title}”. They will gain full control of members and settings. Only transfer this to someone you trust.`,
+      ),
+    );
+    const select = el('select', 'select-input transfer-select');
+    for (const candidate of candidates) {
+      const opt = document.createElement('option');
+      opt.value = String(candidate.id);
+      opt.textContent = candidate.username;
+      select.appendChild(opt);
+    }
+    select.disabled = candidates.length === 0;
+    body.appendChild(select);
+    const error = el('div', 'inline-error');
+    error.style.display = 'none';
+    body.appendChild(error);
+    const actions = el('div', 'row modal-actions');
+    const cancelBtn = el('button', 'tool-btn', 'Cancel');
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', () => this.closeRootTransferModal());
+    const confirmBtn = el(
+      'button',
+      'tool-btn primary',
+      'Confirm Transfer',
+    );
+    confirmBtn.type = 'button';
+    confirmBtn.disabled = candidates.length === 0;
+    confirmBtn.addEventListener('click', () => {
+      if (!select.value) return;
+      confirmBtn.disabled = true;
+      error.style.display = 'none';
+      void this.api
+        .patchGame(game.id, { host_player_id: Number(select.value) })
+        .then(async () => {
+          this.closeRootTransferModal();
+          this.me = await this.callbacks.refreshMe();
+          if (!this.mounted) return;
+          this.updateHeader();
+          this.renderInvitations();
+          this.renderGames();
+          await this.loadRootData();
+        })
+        .catch((err) => {
+          error.textContent = errMsg(err);
+          error.style.display = '';
+          confirmBtn.disabled = false;
+        });
+    });
+    actions.appendChild(cancelBtn);
+    actions.appendChild(confirmBtn);
+    body.appendChild(actions);
+    card.appendChild(body);
+    overlay.appendChild(card);
+    configureDialog(card, title, overlay);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) this.closeRootTransferModal();
+    });
+    this.rootTransferKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      this.closeRootTransferModal();
+    };
+    window.addEventListener('keydown', this.rootTransferKey, true);
+    document.body.appendChild(overlay);
+    this.rootTransferOverlay = overlay;
+    window.setTimeout(() => {
+      if (this.rootTransferOverlay === overlay) focusFirstIn(card);
+    }, 0);
+  }
+
+  private closeRootTransferModal(): void {
+    if (this.rootTransferKey) {
+      window.removeEventListener('keydown', this.rootTransferKey, true);
+      this.rootTransferKey = null;
+    }
+    if (this.rootTransferOverlay) {
+      this.rootTransferOverlay.remove();
+      this.rootTransferOverlay = null;
+    }
+    restoreFocus(this.rootTransferPreviousFocus);
+    this.rootTransferPreviousFocus = null;
   }
 
   private async handleCreatePlayer(
@@ -635,6 +777,7 @@ export class FolderView {
     isRoot: boolean,
     btn: HTMLButtonElement,
   ): Promise<void> {
+    if (this.isViewingAs()) return;
     const username = input.value.trim();
     if (!username) return;
     btn.disabled = true;
@@ -660,6 +803,7 @@ export class FolderView {
     game: GameListItem,
     btn: HTMLButtonElement,
   ): Promise<void> {
+    if (this.isViewingAs()) return;
     if (
       !(await confirmDialog({
         title: 'Delete game',

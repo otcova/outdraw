@@ -26,7 +26,14 @@ interface PointerRecord {
   button: number;
 }
 
-type InputMode = 'idle' | 'stroke' | 'erase' | 'select' | 'pan' | 'pinch';
+type InputMode =
+  | 'idle'
+  | 'stroke'
+  | 'erase'
+  | 'pick'
+  | 'select'
+  | 'pan'
+  | 'pinch';
 
 interface PanState {
   pointerId: number;
@@ -81,6 +88,8 @@ export class InputController {
 
   private erasePointerId: number | null = null;
   private eraseLastScreen = { x: 0, y: 0 };
+  private pickPointerId: number | null = null;
+  private pickLastScreen = { x: 0, y: 0 };
   private selectPointerId: number | null = null;
 
   private panState: PanState | null = null;
@@ -141,6 +150,9 @@ export class InputController {
       this.engine.setPreview(null);
       this.mode = 'idle';
       this.callbacks.onCancelStroke?.();
+    } else if (this.mode === 'pick') {
+      this.pickPointerId = null;
+      this.mode = 'idle';
     } else if (this.mode === 'select') {
       this.selectPointerId = null;
       this.mode = 'idle';
@@ -212,16 +224,20 @@ export class InputController {
     } catch {
       // ignore
     }
-    if (supportsHover(e.pointerType)) {
+    const isMiddlePick = e.pointerType === 'mouse' && e.button === 1;
+    if (supportsHover(e.pointerType) && !isMiddlePick) {
       this.callbacks.onHover?.(pt.x, pt.y);
     }
 
     if (this.activePointers.size === 1) {
       // Middle mouse button picks a color, matching the eyedropper tool.
-      if (e.pointerType === 'mouse' && e.button === 1) {
+      if (isMiddlePick) {
         e.preventDefault();
+        this.callbacks.onHoverLeave?.();
+        this.mode = 'pick';
+        this.pickPointerId = e.pointerId;
+        this.pickLastScreen = { x: pt.x, y: pt.y };
         this.callbacks.onPickColor?.(pt.x, pt.y);
-        this.mode = 'idle';
         return;
       }
       const wantsPan =
@@ -250,6 +266,9 @@ export class InputController {
       }
       if (this.mode === 'erase') {
         this.erasePointerId = null;
+      }
+      if (this.mode === 'pick') {
+        this.pickPointerId = null;
       }
       if (this.mode === 'select') {
         this.selectPointerId = null;
@@ -305,8 +324,11 @@ export class InputController {
       return;
     }
     if (tool.mode === 'picker') {
+      this.callbacks.onHoverLeave?.();
+      this.mode = 'pick';
+      this.pickPointerId = e.pointerId;
+      this.pickLastScreen = { x: sx, y: sy };
       this.callbacks.onPickColor?.(sx, sy);
-      this.mode = 'idle';
       return;
     }
     if (tool.mode === 'eraser') {
@@ -423,6 +445,17 @@ export class InputController {
       });
       return;
     }
+    if (this.mode === 'pick' && e.pointerId === this.pickPointerId) {
+      const moved = Math.hypot(
+        pt.x - this.pickLastScreen.x,
+        pt.y - this.pickLastScreen.y,
+      );
+      if (moved >= 1.5) {
+        this.pickLastScreen = { x: pt.x, y: pt.y };
+        this.callbacks.onPickColor?.(pt.x, pt.y);
+      }
+      return;
+    }
     if (this.mode === 'stroke' && e.pointerId === this.strokePointerId) {
       this.appendStrokePoint(pt.x, pt.y);
       return;
@@ -520,6 +553,11 @@ export class InputController {
       this.mode = 'idle';
       return;
     }
+    if (this.mode === 'pick' && e.pointerId === this.pickPointerId) {
+      this.pickPointerId = null;
+      this.mode = 'idle';
+      return;
+    }
     if (this.mode === 'select' && e.pointerId === this.selectPointerId) {
       this.selectPointerId = null;
       this.mode = 'idle';
@@ -565,7 +603,7 @@ export class InputController {
     if (e.ctrlKey || e.metaKey) {
       const deltaY = e.deltaY * unit;
       const newZoom = clamp(
-        cam.zoom * Math.exp(-deltaY * 0.01),
+        cam.zoom * Math.exp(-deltaY * 0.0015),
         ZOOM_MIN,
         ZOOM_MAX,
       );

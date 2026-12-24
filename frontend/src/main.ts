@@ -5,6 +5,7 @@ import { FolderView } from './ui/folder';
 import { GameView } from './ui/game';
 import { el } from './ui/utils';
 import { brandMarkup } from './ui/icons';
+import { alertDialog } from './ui/confirm';
 import { bindTextInputEscape } from './ui/utils';
 import {
   clearStoredToken,
@@ -384,8 +385,16 @@ function activatePlayerSession(
   me = freshMe;
   pendingUrlToken = '';
   renderViewAsBanner();
-  if (notice) showAppNotice(notice);
-  else hideAppNotice();
+  hideAppNotice();
+  if (notice) {
+    window.setTimeout(() => {
+      void alertDialog({
+        title: 'Sign-in link',
+        message: notice,
+        confirmLabel: 'Continue',
+      });
+    }, 0);
+  }
   enterInitialView();
 }
 

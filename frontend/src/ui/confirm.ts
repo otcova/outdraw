@@ -8,6 +8,65 @@ export interface ConfirmDialogOptions {
   danger?: boolean;
 }
 
+export interface AlertDialogOptions {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+}
+
+export function alertDialog(options: AlertDialogOptions): Promise<void> {
+  return new Promise((resolve) => {
+    const overlay = el('div', 'modal-overlay confirm-overlay');
+    const card = el('div', 'modal-card modal-card-small');
+    card.tabIndex = -1;
+    const head = el('div', 'modal-head');
+    const titleEl = el('h2', 'modal-title', options.title);
+    head.appendChild(titleEl);
+
+    const body = el('div', 'modal-body');
+    body.appendChild(el('p', 'confirm-message', options.message));
+    const actions = el('div', 'row modal-actions');
+    const confirmBtn = el(
+      'button',
+      'tool-btn primary',
+      options.confirmLabel ?? 'OK',
+    );
+    confirmBtn.type = 'button';
+    actions.appendChild(confirmBtn);
+    body.appendChild(actions);
+    card.appendChild(head);
+    card.appendChild(body);
+    overlay.appendChild(card);
+    configureDialog(card, titleEl, overlay);
+    card.setAttribute('role', 'alertdialog');
+    const previousFocus = document.activeElement;
+
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      restoreFocus(previousFocus);
+      resolve();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      finish();
+    };
+
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) finish();
+    });
+    confirmBtn.addEventListener('click', finish);
+    window.addEventListener('keydown', onKey, true);
+    document.body.appendChild(overlay);
+    window.setTimeout(() => focusFirstIn(card), 0);
+  });
+}
+
 export function confirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
   return new Promise((resolve) => {
     const overlay = el('div', 'modal-overlay confirm-overlay');
