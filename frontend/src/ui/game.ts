@@ -2746,6 +2746,13 @@ export class GameView {
         e.preventDefault();
         return;
       }
+      if (this.cameraMode) {
+        e.preventDefault();
+        this.cameraMode = false;
+        this.forceFinishMode = false;
+        this.updateUI();
+        return;
+      }
     }
     if (isEditableTarget(e.target)) return;
     if (this.settings.isOpen()) return;
