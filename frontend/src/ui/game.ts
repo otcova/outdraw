@@ -1829,7 +1829,6 @@ export class GameView {
     this.toolbar.rememberColor(picked);
     this.updateCursorClasses();
     this.engine.setHoverCursor(null);
-    this.engine.setPickerCursor({ x: screenX, y: screenY });
   }
 
   // -------------------------------------------------------------- selection

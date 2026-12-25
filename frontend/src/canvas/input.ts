@@ -539,6 +539,7 @@ export class InputController {
     if (this.mode === 'pick' && e.pointerId === this.pickPointerId) {
       this.pickPointerId = null;
       this.mode = 'idle';
+      if (!supportsHover(e.pointerType)) this.callbacks.onHoverLeave?.();
       return;
     }
     if (this.mode === 'select' && e.pointerId === this.selectPointerId) {
