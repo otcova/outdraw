@@ -145,7 +145,7 @@ function renderLanding(message?: string): void {
     el(
       'p',
       'landing-subtitle',
-      'A relaxed, turn-based collaborative drawing game for friends. Open your secret player link to enter.',
+      'A relaxed, turn-based drawing game for friends.',
     ),
   );
   if (message) {
@@ -168,13 +168,6 @@ function renderLanding(message?: string): void {
     void bootstrap();
   });
   card.appendChild(form);
-  card.appendChild(
-    el(
-      'p',
-      'muted-text landing-note',
-      'Your player link is private. Share spectator links from the mural instead.',
-    ),
-  );
   page.appendChild(card);
   app!.appendChild(page);
 }
