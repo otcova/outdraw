@@ -2401,6 +2401,10 @@ select {
   .landing-form {
     flex-direction: column;
   }
+  .landing-form .text-input {
+    flex: 0 0 auto;
+    width: 100%;
+  }
 }
 
 @media (max-width: 350px) {
