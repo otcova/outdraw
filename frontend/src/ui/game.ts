@@ -2656,12 +2656,16 @@ export class GameView {
       const cut = Math.round(
         anim.fromCutoff + (anim.toCutoff - anim.fromCutoff) * p,
       );
+      const zoom =
+        anim.fromCam.zoom *
+        Math.pow(anim.toCam.zoom / anim.fromCam.zoom, e);
+      // Move the target frame toward screen center at a steady screen-space
+      // rate while zooming, so translation does not lag behind zoom changes.
+      const pan = (1 - e) * (anim.fromCam.zoom / zoom);
       const cam: Camera = {
-        x: anim.fromCam.x + (anim.toCam.x - anim.fromCam.x) * e,
-        y: anim.fromCam.y + (anim.toCam.y - anim.fromCam.y) * e,
-        zoom:
-          anim.fromCam.zoom *
-          Math.pow(anim.toCam.zoom / anim.fromCam.zoom, e),
+        x: anim.toCam.x - (anim.toCam.x - anim.fromCam.x) * pan,
+        y: anim.toCam.y - (anim.toCam.y - anim.fromCam.y) * pan,
+        zoom,
       };
       this.engine.setCamera(cam);
       this.engine.setStrokes(this.computeVisibleStrokes(cut, anim.suppressedSeqs));

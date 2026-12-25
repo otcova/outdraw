@@ -688,7 +688,7 @@ The frontend can animate between frames:
 - It interpolates the camera from the current view to the target frame's saved camera.
 - It moves the visible action cutoff from the current sequence to the target frame's `end_seq`.
 - Duration is bounded to roughly 500–1100 ms based on sequence distance.
-- Position uses a smoothstep-like ease; zoom interpolates geometrically.
+- Position uses a smoothstep-like ease; zoom interpolates geometrically while the target frame moves toward screen center at a steady screen-space rate, so translation stays coupled to zoom.
 - If the host has not enabled `show_erased_strokes`, strokes that were both created and erased within the animated interval are suppressed during the transition.
 - Navigation buttons are not disabled during animation; jumping to another frame cancels the current animation and starts the new one.
 - The latest open frame keeps the current camera rather than applying a finished crop.
