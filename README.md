@@ -9,7 +9,7 @@ Outdraw is a standalone collaborative turn-based vector drawing game. Players ta
 ## Features
 
 - Secret player links (`/#<token>`), hashed at rest in SQLite, plus replaceable read-only game share links (`/#<share_token>`).
-- Turn-based frame locking, deferred frame creation for gestures, camera framing, finished-frame contain-fit restore, and a responsive mural with lazy PNG/SVG export.
+- Turn-based frame locking, deferred frame creation for gestures, camera framing, finished-frame contain-fit restore, and a responsive mural with lazy rendering and a download panel (single, all files, or comic in PNG/JPG/WebP/SVG with preview).
 - Server-side undo with precise truncation history, client-side redo, smart erase, geometry-based marquee selection, and atomic multi-stroke batch transforms.
 - Real-time updates over one scoped WebSocket per tab using single-use tickets, heartbeats, resync signals, and jittered reconnect/backoff. No polling.
 - In-memory optimistic outbox with idempotency keys, retries, and Retry/Discard controls. No offline drawing storage or server thumbnails.
@@ -76,7 +76,8 @@ npm run build      # frontend/dist with relative asset paths
 - WebSocket connections use `POST /api/ws-ticket` (Bearer) or `POST /api/shares/{token}/ws-ticket`, then `GET /api/ws?ticket=<one-time-ticket>` (30 second TTL, single use).
 - Actions are compact binary BLOBs:
   - Stroke kind `0`: legacy fixed-step (`0.25`) payload.
-  - Stroke kind `2`: same header plus `delta_exp: i8` (clamped `[-16, 8]`, step `2^delta_exp`), enabling accurate drawing at high zoom.
+  - Stroke kind `2`: same header plus `delta_exp: i8` (clamped `[-24, 8]`, step `2^delta_exp`), enabling accurate drawing at high zoom.
+  - Stroke kind `3`: wide-stroke variant using a `f32` base width and zoom-aware deltas for extreme stroke sizes.
   - Erase kind `1`: `u32 target_seq`.
 - `/actions` responses begin with `[revision u32][truncate_to u32]` followed by records `[seq u32][kind u8][payload_len u32][payload]`. Undo truncations are recorded by revision; `GET /actions` supports `ETag` / `If-None-Match`.
 - Multi-stroke selection transforms use `POST /api/games/{id}/actions/batch` (`count u16` + `[kind u8][len u32][payload]...`, max 500 items / 1 MB) committed atomically with a shared `group_id`.

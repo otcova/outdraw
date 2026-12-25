@@ -150,6 +150,20 @@ fn stroke_action_body(x: f32) -> Vec<u8> {
     body
 }
 
+fn wide_stroke_payload(x: f32, base_width: f32) -> Vec<u8> {
+    let mut p = Vec::new();
+    p.extend_from_slice(&[10, 20, 30, 255]);
+    p.push(0);
+    p.extend_from_slice(&base_width.to_le_bytes());
+    p.extend_from_slice(&1u16.to_le_bytes());
+    p.extend_from_slice(&x.to_le_bytes());
+    p.extend_from_slice(&0.0f32.to_le_bytes());
+    p.push(128);
+    p.push((-24i8) as u8);
+    assert_eq!(p.len(), 21);
+    p
+}
+
 fn erase_action_body(target: u32) -> Vec<u8> {
     let mut body = vec![1u8];
     body.extend_from_slice(&target.to_le_bytes());
@@ -374,6 +388,38 @@ async fn frame_locking_conflict_and_idempotent_start() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn wide_kind3_stroke_roundtrips_and_can_be_erased() {
+    let (app, _, root_token) = test_app();
+    let game_id = create_game(&app, &root_token, "Wide Stroke").await;
+    let start = format!("/api/games/{game_id}/frames/start");
+    let actions = format!("/api/games/{game_id}/actions");
+    request_json(&app, Method::POST, &start, Some(&root_token), None).await;
+
+    let mut wide = vec![3u8];
+    wide.extend_from_slice(&wide_stroke_payload(1.5, 0.000001));
+    let (status, _) = request(&app, Method::POST, &actions, Some(&root_token), Some(wide)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        &actions,
+        Some(&root_token),
+        Some(stroke_action_body(2.0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = request(
+        &app,
+        Method::POST,
+        &actions,
+        Some(&root_token),
+        Some(erase_action_body(0)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
 }
 
 #[tokio::test]
@@ -1742,7 +1788,7 @@ async fn ws_ticket_routes_and_admin_status() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(status_body["schema_version"], 1);
+    assert_eq!(status_body["schema_version"], 2);
     assert_eq!(status_body["active_ws"], 0);
     assert!(status_body.get("database").is_some());
 }

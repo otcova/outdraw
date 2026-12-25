@@ -254,3 +254,28 @@ test('action stream decodes kind 2 strokes', () => {
   assert.ok(decoded.actions[0].stroke);
   assert.ok(Math.abs(decoded.actions[0].stroke.points[1].x - 0.25) < 0.01);
 });
+
+test('v3 strokes preserve extreme widths and zoom levels', () => {
+  for (const baseWidth of [0.000001, 0.05, 2.55, 1000000]) {
+    for (const zoom of [0.000001, 1, 1000000]) {
+      const stroke = makeStroke(
+        [
+          { x: 0, y: 0, widthScale: 128 },
+          { x: 0.137, y: -0.291, widthScale: 160 },
+        ],
+        { baseWidth },
+      );
+      const encoded = encodeStrokeV2(stroke, zoom);
+      assert.equal(encoded.kind, 3);
+      assert.ok(encoded.payload.length >= 21 + 5);
+      const decoded = decodeStroke(encoded.payload, encoded.kind);
+      assert.ok(
+        Math.abs(decoded.baseWidth - baseWidth) <= baseWidth * 1e-6,
+        `width=${baseWidth} decoded=${decoded.baseWidth}`,
+      );
+      const last = decoded.points[decoded.points.length - 1];
+      assert.ok(Math.abs(last.x - 0.137) < 0.5 / zoom);
+      assert.ok(Math.abs(last.y + 0.291) < 0.5 / zoom);
+    }
+  }
+});

@@ -7,7 +7,7 @@ export interface DecodedActionsStream {
 }
 
 export interface EncodedStroke {
-  kind: 0 | 2;
+  kind: 0 | 2 | 3;
   payload: Uint8Array;
 }
 
@@ -15,8 +15,8 @@ function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
 
-export function isStrokeKind(kind: number): kind is 0 | 2 {
-  return kind === 0 || kind === 2;
+export function isStrokeKind(kind: number): kind is 0 | 2 | 3 {
+  return kind === 0 || kind === 2 || kind === 3;
 }
 
 export function strokeHalfWidth(stroke: Stroke, widthScale: number): number {
@@ -49,7 +49,7 @@ export function computeStrokeBBox(stroke: Stroke): [number, number, number, numb
 
 function encodeStrokeWithStep(
   stroke: Stroke,
-  kind: 0 | 2,
+  kind: 0 | 2 | 3,
   deltaExp: number,
 ): Uint8Array {
   const pts = stroke.points;
@@ -62,12 +62,14 @@ function encodeStrokeWithStep(
     clamp(Math.round(stroke.color[2]), 0, 255),
     clamp(Math.round(stroke.color[3]), 0, 255),
   ];
+  const wide = kind === 3;
+  const headerLen = wide ? 21 : kind === 2 ? 19 : 18;
   const baseWidthX10 = clamp(Math.round(stroke.baseWidth * 10), 0, 65535);
   const x0 = pts[0].x;
   const y0 = pts[0].y;
   const w0 = clamp(Math.round(pts[0].widthScale), 0, 255);
-  const step = kind === 2 ? 2 ** deltaExp : 0.25;
-  const maxDelta = kind === 2 ? 30000 : 4000;
+  const step = kind === 2 || kind === 3 ? 2 ** deltaExp : 0.25;
+  const maxDelta = kind === 2 || kind === 3 ? 30000 : 4000;
 
   let curX = x0;
   let curY = y0;
@@ -98,7 +100,6 @@ function encodeStrokeWithStep(
     if (deltas.length >= 65534) break;
   }
 
-  const headerLen = kind === 2 ? 19 : 18;
   const pointCount = 1 + deltas.length;
   const out = new Uint8Array(headerLen + deltas.length * 5);
   const dv = new DataView(out.buffer);
@@ -107,12 +108,21 @@ function encodeStrokeWithStep(
   out[2] = color[2];
   out[3] = color[3];
   out[4] = stroke.penType;
-  dv.setUint16(5, baseWidthX10, true);
-  dv.setUint16(7, pointCount, true);
-  dv.setFloat32(9, x0, true);
-  dv.setFloat32(13, y0, true);
-  out[17] = w0;
-  if (kind === 2) dv.setInt8(18, deltaExp);
+  if (wide) {
+    dv.setFloat32(5, stroke.baseWidth, true);
+    dv.setUint16(9, pointCount, true);
+    dv.setFloat32(11, x0, true);
+    dv.setFloat32(15, y0, true);
+    out[19] = w0;
+    dv.setInt8(20, deltaExp);
+  } else {
+    dv.setUint16(5, baseWidthX10, true);
+    dv.setUint16(7, pointCount, true);
+    dv.setFloat32(9, x0, true);
+    dv.setFloat32(13, y0, true);
+    out[17] = w0;
+    if (kind === 2) dv.setInt8(18, deltaExp);
+  }
   let off = headerLen;
   for (const d of deltas) {
     dv.setInt16(off, d.dx, true);
@@ -138,8 +148,19 @@ export function encodeStroke(stroke: Stroke): Uint8Array {
  * when the optimal step matches the legacy 2^-2 quantization.
  */
 export function encodeStrokeV2(stroke: Stroke, zoom: number): EncodedStroke {
-  const maxStep = 0.25 / Math.max(zoom, 1e-4);
-  const exponent = clamp(Math.ceil(Math.log2(maxStep)), -16, 8);
+  const maxStep = 0.25 / Math.max(zoom, 1e-6);
+  const exponent = clamp(Math.ceil(Math.log2(maxStep)), -24, 8);
+  const widthFitsLegacy =
+    Number.isFinite(stroke.baseWidth) &&
+    stroke.baseWidth >= 0.1 &&
+    stroke.baseWidth <= 6553.5 &&
+    Math.abs(stroke.baseWidth * 10 - Math.round(stroke.baseWidth * 10)) < 1e-6;
+  if (!widthFitsLegacy) {
+    return {
+      kind: 3,
+      payload: encodeStrokeWithStep(stroke, 3, exponent),
+    };
+  }
   if (exponent === -2) {
     return { kind: 0, payload: encodeStroke(stroke) };
   }
@@ -155,16 +176,25 @@ export function encodeErase(targetSeq: number): Uint8Array {
   return out;
 }
 
-export function decodeStroke(payload: Uint8Array, kind: 0 | 2 = 0): Stroke {
-  const headerLen = kind === 2 ? 19 : 18;
+export function decodeStroke(
+  payload: Uint8Array,
+  kind: 0 | 2 | 3 = 0,
+): Stroke {
+  const wide = kind === 3;
+  const headerLen = wide ? 21 : kind === 2 ? 19 : 18;
   if (payload.length < headerLen) {
     throw new Error('Invalid stroke payload: too short');
   }
   const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
   const color: RGBA = [payload[0], payload[1], payload[2], payload[3]];
   const penType = (payload[4] === 1 ? 1 : 0) as 0 | 1;
-  const baseWidth = dv.getUint16(5, true) / 10;
-  const pointCount = dv.getUint16(7, true);
+  const baseWidth = wide
+    ? dv.getFloat32(5, true)
+    : dv.getUint16(5, true) / 10;
+  if (!Number.isFinite(baseWidth) || baseWidth <= 0) {
+    throw new Error('Invalid stroke payload: invalid base width');
+  }
+  const pointCount = dv.getUint16(wide ? 9 : 7, true);
   if (pointCount === 0) {
     throw new Error('Invalid stroke payload: zero points');
   }
@@ -173,19 +203,19 @@ export function decodeStroke(payload: Uint8Array, kind: 0 | 2 = 0): Stroke {
     throw new Error('Invalid stroke payload: truncated point data');
   }
   let step = 0.25;
-  if (kind === 2) {
-    const deltaExp = dv.getInt8(18);
-    if (deltaExp < -16 || deltaExp > 8) {
+  if (kind === 2 || kind === 3) {
+    const deltaExp = dv.getInt8(wide ? 20 : 18);
+    if (deltaExp < -24 || deltaExp > 8) {
       throw new Error('Invalid stroke payload: delta exponent out of range');
     }
     step = 2 ** deltaExp;
   }
-  const x0 = dv.getFloat32(9, true);
-  const y0 = dv.getFloat32(13, true);
+  const x0 = dv.getFloat32(wide ? 11 : 9, true);
+  const y0 = dv.getFloat32(wide ? 15 : 13, true);
   if (!Number.isFinite(x0) || !Number.isFinite(y0)) {
     throw new Error('Invalid stroke payload: non-finite origin');
   }
-  const w0 = payload[17];
+  const w0 = payload[wide ? 19 : 17];
   const points: StrokePoint[] = [{ x: x0, y: y0, widthScale: w0 }];
   let curX = x0;
   let curY = y0;
@@ -211,10 +241,10 @@ export function decodeStroke(payload: Uint8Array, kind: 0 | 2 = 0): Stroke {
 }
 
 export function decodeActionPayload(
-  kind: 0 | 1 | 2,
+  kind: 0 | 1 | 2 | 3,
   payload: Uint8Array,
 ): { stroke?: Stroke; targetSeq?: number } {
-  if (kind === 0 || kind === 2) {
+  if (kind === 0 || kind === 2 || kind === 3) {
     return { stroke: decodeStroke(payload, kind) };
   }
   if (payload.length < 4) {
@@ -241,10 +271,10 @@ export function decodeActionsStream(buffer: ArrayBuffer | Uint8Array): DecodedAc
   while (off + 9 <= bytes.length) {
     const seq = dv.getUint32(off, true);
     const kindByte = bytes[off + 4];
-    if (kindByte !== 0 && kindByte !== 1 && kindByte !== 2) {
+    if (kindByte !== 0 && kindByte !== 1 && kindByte !== 2 && kindByte !== 3) {
       throw new Error('Invalid action kind in stream');
     }
-    const kind = kindByte as 0 | 1 | 2;
+    const kind = kindByte as 0 | 1 | 2 | 3;
     const payloadLen = dv.getUint32(off + 5, true);
     off += 9;
     if (off + payloadLen > bytes.length) {

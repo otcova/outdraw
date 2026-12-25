@@ -8,8 +8,8 @@ export interface SavedCrop {
   cam_h: number;
 }
 
-const ZOOM_MIN = 0.0001;
-const ZOOM_MAX = 10000;
+const ZOOM_MIN = 0.000001;
+const ZOOM_MAX = 1000000;
 export const LEGACY_CROP_W = 1146;
 export const LEGACY_CROP_H = 764;
 

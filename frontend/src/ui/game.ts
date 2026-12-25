@@ -53,7 +53,7 @@ interface OutboxItem {
   id: string;
   mode: 'action' | 'batch';
   actions: Action[];
-  items: Array<{ kind: 0 | 1 | 2; payload: Uint8Array }>;
+  items: Array<{ kind: 0 | 1 | 2 | 3; payload: Uint8Array }>;
   onFailure?: () => void;
   attempts: number;
 }
@@ -116,7 +116,6 @@ export class GameView {
   private fatalEl: HTMLDivElement;
 
   private engine: CanvasEngine;
-  private zoomBtn: HTMLButtonElement | null = null;
   private input: InputController;
   private toolbar: Toolbar;
   private playback: PlaybackController;
@@ -163,6 +162,11 @@ export class GameView {
     append: boolean;
   } | null = null;
   private lastHoverScreen: { x: number; y: number } | null = null;
+  private loadingShell: HTMLDivElement | null = null;
+  private loadingLabelTimer: number | null = null;
+  private loadingLabel: HTMLDivElement | null = null;
+  private pendingPickScreen: { x: number; y: number } | null = null;
+  private pickRafId = 0;
 
   private saveError = false;
   private pollError = false;
@@ -221,7 +225,7 @@ export class GameView {
     );
     this.titleMuralBtn.addEventListener('click', () => this.toggleMural());
     topLeft.appendChild(this.titleMuralBtn);
-    this.titleEl = el('span', 'top-title', 'Loading…');
+    this.titleEl = el('span', 'top-title', '');
     topLeft.appendChild(this.titleEl);
     this.container.appendChild(topLeft);
 
@@ -251,26 +255,6 @@ export class GameView {
     topRight.appendChild(this.presencePopover);
     this.container.appendChild(topRight);
 
-    const recenterBtn = makeIconButton(
-      'camera',
-      'Fit drawing (F)',
-      16,
-      'icon-btn canvas-recenter-btn',
-    );
-    recenterBtn.addEventListener('click', () => this.recenterCurrentView());
-    this.container.appendChild(recenterBtn);
-
-    const zoomBtn = el('button', 'canvas-zoom-btn', '100%');
-    zoomBtn.type = 'button';
-    zoomBtn.title = 'Reset zoom to 100%';
-    zoomBtn.setAttribute('aria-label', 'Reset zoom to 100%');
-    zoomBtn.addEventListener('click', () => {
-      const cam = this.engine.camera;
-      this.engine.setCamera({ x: cam.x, y: cam.y, zoom: 1 });
-    });
-    this.zoomBtn = zoomBtn;
-    this.container.appendChild(zoomBtn);
-
     this.overlayRoot = el('div', 'overlay-root');
     this.container.appendChild(this.overlayRoot);
 
@@ -286,15 +270,14 @@ export class GameView {
     this.container.appendChild(this.fatalEl);
 
     root.appendChild(this.container);
+    this.showLoadingShell();
 
     this.engine = new CanvasEngine(this.canvas);
     this.engine.onCameraChange = () => {
-      this.updateZoomBadge();
       if (this.lastHoverScreen && !this.destroyed) {
         this.handleHover(this.lastHoverScreen.x, this.lastHoverScreen.y);
       }
     };
-    this.updateZoomBadge();
 
     this.toolbar = new Toolbar(this.bottomBar, this.tool, {
       onToolChange: (tool) => {
@@ -318,6 +301,9 @@ export class GameView {
       onCameraFinish: () => {
         void this.finishCameraFrame();
       },
+      onCameraFit: () => {
+        this.fitCurrentDrawing();
+      },
       onBackToDrawing: () => {
         this.cameraMode = false;
         this.forceFinishMode = false;
@@ -329,7 +315,6 @@ export class GameView {
     this.playback = new PlaybackController(playbackRoot, {
       onPrev: () => this.jumpToFrame(this.viewingFrameIndex - 1, true),
       onNext: () => this.jumpToFrame(this.viewingFrameIndex + 1, true),
-      onSeek: (index) => this.jumpToFrame(index, true),
     });
 
     this.mural = new MuralView(this.overlayRoot);
@@ -391,6 +376,19 @@ export class GameView {
     if (this.destroyed) return;
     this.destroyed = true;
     if (this.animation) cancelAnimationFrame(this.animation.rafId);
+    if (this.pickRafId) {
+      cancelAnimationFrame(this.pickRafId);
+      this.pickRafId = 0;
+      this.pendingPickScreen = null;
+    }
+    if (this.loadingLabelTimer !== null) {
+      window.clearTimeout(this.loadingLabelTimer);
+      this.loadingLabelTimer = null;
+    }
+    this.loadingShell?.remove();
+    this.loadingShell = null;
+    this.loadingLabel?.remove();
+    this.loadingLabel = null;
     this.stopRealtime();
     window.removeEventListener('resize', this.onWindowResize);
     window.removeEventListener('keydown', this.onKeyDown);
@@ -406,10 +404,68 @@ export class GameView {
 
   // ---------------------------------------------------------------- startup
 
+  private showLoadingShell(): void {
+    if (this.loadingShell || this.destroyed) return;
+    this.container.classList.add('game-loading');
+    const shell = el('div', 'game-loading-shell');
+    shell.setAttribute('aria-hidden', 'true');
+    shell.innerHTML = `
+      <div class="loading-top-left">
+        <span class="loading-pill-icon"></span>
+        <span class="loading-pill-bar"></span>
+        <span class="loading-pill-icon small"></span>
+        <span class="loading-pill-bar short"></span>
+      </div>
+      <div class="loading-dock-shape">
+        <span class="loading-tool-circle"></span>
+        <span class="loading-tool-circle"></span>
+        <span class="loading-tool-circle"></span>
+        <span class="loading-tool-circle"></span>
+        <span class="loading-tool-sep"></span>
+        <span class="loading-tool-circle wide"></span>
+        <span class="loading-tool-bar"></span>
+        <span class="loading-tool-circle"></span>
+        <span class="loading-tool-circle"></span>
+      </div>
+    `;
+    this.loadingShell = shell;
+    this.container.appendChild(shell);
+    this.loadingLabelTimer = window.setTimeout(() => {
+      this.loadingLabelTimer = null;
+      if (!this.loadingShell || this.destroyed) return;
+      const label = el('div', 'game-loading-label', 'Loading…');
+      label.setAttribute('role', 'status');
+      this.loadingLabel = label;
+      this.container.appendChild(label);
+      requestAnimationFrame(() => {
+        if (this.loadingLabel === label) label.classList.add('is-visible');
+      });
+    }, 650);
+  }
+
+  private finishLoading(): void {
+    if (this.loadingLabelTimer !== null) {
+      window.clearTimeout(this.loadingLabelTimer);
+      this.loadingLabelTimer = null;
+    }
+    this.loadingLabel?.remove();
+    this.loadingLabel = null;
+    const shell = this.loadingShell;
+    if (!shell) {
+      this.container.classList.remove('game-loading');
+      return;
+    }
+    this.loadingShell = null;
+    this.container.classList.remove('game-loading');
+    shell.classList.add('is-leaving');
+    window.setTimeout(() => shell.remove(), 260);
+  }
+
   private async loadInitial(): Promise<void> {
     if (this.loading || this.destroyed) return;
     this.loading = true;
     this.fatalEl.style.display = 'none';
+    if (!this.meta) this.showLoadingShell();
     try {
       const meta = await this.api.getMeta(this.gameId);
       if (this.destroyed) return;
@@ -425,8 +481,10 @@ export class GameView {
       this.renderCurrent();
       this.updateUI();
       this.startRealtime();
+      this.finishLoading();
     } catch (err) {
       if (this.destroyed) return;
+      this.finishLoading();
       this.showFatal(apiErrorMessage(err) || 'Unable to load game');
     } finally {
       this.loading = false;
@@ -830,35 +888,32 @@ export class GameView {
     return fitCameraToCrop(frame, this.engine.width, this.engine.height);
   }
 
-  private updateZoomBadge(): void {
-    if (!this.zoomBtn) return;
-    const zoom = this.engine.camera.zoom;
-    const label =
-      zoom >= 10
-        ? `${Math.round(zoom * 100)}%`
-        : zoom >= 0.1
-          ? `${Math.round(zoom * 100)}%`
-          : `${zoom.toFixed(2)}x`;
-    this.zoomBtn.textContent = label;
-  }
-
-  private recenterCurrentView(): void {
+  private fitCurrentDrawing(): void {
     if (!this.meta) return;
-    if (this.cameraMode) return;
+    const visible = this.computeVisibleStrokes(this.getCurrentCutoff());
+    if (visible.length > 0) {
+      if (this.cameraMode) {
+        const view = this.captureViewport();
+        const fit = fitCameraToStrokes(visible, view.w, view.h);
+        const centerSx = view.x + view.w / 2;
+        const centerSy = view.y + view.h / 2;
+        this.engine.setCamera({
+          x: fit.x - (centerSx - this.engine.width / 2) / fit.zoom,
+          y: fit.y - (centerSy - this.engine.height / 2) / fit.zoom,
+          zoom: fit.zoom,
+        });
+      } else {
+        this.engine.setCamera(
+          fitCameraToStrokes(visible, this.engine.width, this.engine.height),
+        );
+      }
+      return;
+    }
     const frame =
       this.viewingFrameIndex >= 0
         ? this.meta.frames[this.viewingFrameIndex]
         : this.meta.frames[this.meta.frames.length - 1];
-    if (!frame) {
-      this.engine.setCamera({ x: 0, y: 0, zoom: 1 });
-      return;
-    }
-    const visible = this.computeVisibleStrokes(this.getCurrentCutoff());
-    if (visible.length > 0) {
-      this.engine.setCamera(
-        fitCameraToStrokes(visible, this.engine.width, this.engine.height),
-      );
-    } else if (!frame.is_open) {
+    if (frame && !frame.is_open) {
       this.engine.setCamera(this.cameraForFrame(frame));
     } else {
       this.engine.setCamera({ x: 0, y: 0, zoom: 1 });
@@ -931,13 +986,9 @@ export class GameView {
         disabled: true,
         cameraDisabled: true,
       });
-      this.playback.update({
-        currentIndex: 0,
-        totalFrames: 0,
-        disabled: true,
-      });
       this.playback.setCompact(false);
-      this.playback.setVisible(true);
+      this.playback.setVisible(false);
+      this.bottomDock.style.display = 'none';
       this.settingsBtn.style.display = 'none';
       this.titleMuralBtn.disabled = true;
       this.finishTopBtn.style.display = 'none';
@@ -949,6 +1000,7 @@ export class GameView {
       return;
     }
     const meta = this.meta;
+    this.bottomDock.style.display = '';
     const open = this.getOpenFrame();
     const viewingLatest =
       meta.frames.length === 0 ||
@@ -1366,7 +1418,7 @@ export class GameView {
   // ------------------------------------------------------------- local edits
 
   private commitAction(params: {
-    kind: 0 | 1 | 2;
+    kind: 0 | 1 | 2 | 3;
     payload: Uint8Array;
     stroke?: Stroke;
     targetSeq?: number;
@@ -1416,7 +1468,7 @@ export class GameView {
 
   private commitBatch(
     items: Array<{
-      kind: 0 | 1 | 2;
+      kind: 0 | 1 | 2 | 3;
       payload: Uint8Array;
       stroke?: Stroke;
       targetSeq?: number;
@@ -1741,6 +1793,21 @@ export class GameView {
   }
 
   private handlePickColor(screenX: number, screenY: number): void {
+    if (!this.meta || this.cameraMode || !this.canPaint()) return;
+    this.pendingPickScreen = { x: screenX, y: screenY };
+    this.engine.setHoverCursor(null);
+    this.engine.setPickerCursor({ x: screenX, y: screenY });
+    if (this.pickRafId) return;
+    this.pickRafId = requestAnimationFrame(() => {
+      this.pickRafId = 0;
+      const point = this.pendingPickScreen;
+      this.pendingPickScreen = null;
+      if (!point || this.destroyed) return;
+      this.applyPickedColor(point.x, point.y);
+    });
+  }
+
+  private applyPickedColor(screenX: number, screenY: number): void {
     if (!this.meta || this.cameraMode || !this.canPaint()) return;
     const world = this.engine.screenToWorld(screenX, screenY);
     const hit = findTopHit(
@@ -2088,7 +2155,7 @@ export class GameView {
     this.selectionBounds = null;
     this.engine.setSelectionBounds(null);
     const items: Array<{
-      kind: 0 | 1 | 2;
+      kind: 0 | 1 | 2 | 3;
       payload: Uint8Array;
       stroke?: Stroke;
       targetSeq?: number;
@@ -2276,7 +2343,7 @@ export class GameView {
       if (isStrokeKind(popped.kind)) {
         stroke = popped.stroke
           ? { ...popped.stroke }
-          : decodeStroke(popped.payload, popped.kind === 2 ? 2 : 0);
+          : decodeStroke(popped.payload, popped.kind);
       }
       const actionRef = popped;
       const committed = this.commitAction({
@@ -2682,7 +2749,7 @@ export class GameView {
       (e.key === '0' || e.key.toLowerCase() === 'f')
     ) {
       e.preventDefault();
-      this.recenterCurrentView();
+      this.fitCurrentDrawing();
       return;
     }
     const binding = eventToBinding(e);

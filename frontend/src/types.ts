@@ -25,7 +25,7 @@ export interface Stroke {
 
 export interface Action {
   seq: number;
-  kind: 0 | 1 | 2;
+  kind: 0 | 1 | 2 | 3;
   payload: Uint8Array;
   stroke?: Stroke;
   targetSeq?: number;
@@ -118,7 +118,7 @@ export interface ToolState {
 }
 
 export function actionToKindAndPayload(
-  kind: 0 | 1 | 2,
+  kind: 0 | 1 | 2 | 3,
   payload: Uint8Array,
 ): Uint8Array {
   const out = new Uint8Array(1 + payload.length);

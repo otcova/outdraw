@@ -12,8 +12,8 @@ function rgbaString(color: [number, number, number, number]): string {
 const CORNER_COS_THRESHOLD = 0.35;
 
 /** Broad zoom range limited only to keep transforms stable. */
-export const ZOOM_MIN = 0.0001;
-export const ZOOM_MAX = 10000;
+export const ZOOM_MIN = 0.000001;
+export const ZOOM_MAX = 1000000;
 
 function isCornerPoint(pts: StrokePoint[], index: number): boolean {
   if (index <= 0 || index >= pts.length - 1) return false;
@@ -289,9 +289,7 @@ export class CanvasEngine {
     if (!ctx) throw new Error('2D canvas context unavailable');
     this.ctx = ctx;
     this.staticCanvas = document.createElement('canvas');
-    const staticCtx = this.staticCanvas.getContext('2d', {
-      willReadFrequently: true,
-    });
+    const staticCtx = this.staticCanvas.getContext('2d');
     if (!staticCtx) throw new Error('2D canvas context unavailable');
     this.staticCtx = staticCtx;
     this.resizeObserver = new ResizeObserver(() => {
@@ -408,7 +406,15 @@ export class CanvasEngine {
     if (w <= 0 || h <= 0) return null;
     let data: Uint8ClampedArray;
     try {
-      data = this.staticCtx.getImageData(x0, y0, w, h).data;
+      // Read back through a fresh scratch canvas so repeated picks do not
+      // trigger accelerated-canvas readback warnings on the shared context.
+      const scratch = document.createElement('canvas');
+      scratch.width = w;
+      scratch.height = h;
+      const scratchCtx = scratch.getContext('2d');
+      if (!scratchCtx) return null;
+      scratchCtx.drawImage(this.staticCanvas, x0, y0, w, h, 0, 0, w, h);
+      data = scratchCtx.getImageData(0, 0, w, h).data;
     } catch {
       return null;
     }

@@ -2,12 +2,12 @@
 
 > **Current implementation update (post-backlog).** Several details in the historical sections below are superseded by the current code and `AGENTS.md`:
 >
-> - **Schema v1 (`PRAGMA user_version = 1`):** no `last_undo_rev` or plaintext player tokens; `players.token_hash`, `truncations`, `actions.group_id`, and the truncation watermark columns are built into the clean baseline; read-only reader pool + single writer; ETag support on `/actions`.
+> - **Schema v2 (`PRAGMA user_version = 2`):** clean v1 baseline migrated in place to allow stroke action kind `3`; `players.token_hash`, `truncations`, `actions.group_id`, and truncation watermark columns are in the baseline; read-only reader pool + single writer; ETag support on `/actions`.
 > - **Tokens & realtime:** player tokens are SHA-256 hashed and returned only once on creation/rotation; URLs use `/#<token>` with legacy `?` rewrite in the client. WebSockets authenticate with single-use 30s tickets from `POST /api/ws-ticket` / `POST /api/shares/{token}/ws-ticket`; events are scoped by game/player, revisioned, heartbeated, capped, and cancel sockets on token rotation.
-> - **Actions:** stroke kind `2` adds zoom-aware `delta_exp: i8` (`2^delta_exp`, clamp `[-16, 8]`); batch action endpoint commits selection transforms atomically with `group_id`; undo records precise truncations and group undo removes all batch rows.
+> - **Actions:** stroke kind `2` adds zoom-aware `delta_exp: i8` (`2^delta_exp`, clamp `[-24, 8]`); stroke kind `3` carries an `f32` base width for extreme stroke sizes; batch action endpoint commits selection transforms atomically with `group_id`; undo records precise truncations and group undo removes all batch rows.
 > - **Backend safety/ops:** compact binary validation (pen/base width/finite origin/target exists-stroke), auth before payload parsing, open-frame removal/demotion conflicts, spectator-host reopen protection, empty force-finish deletion, per-token/list secrecy, scoped CORS from `CORS_ORIGINS`, 16KB/512KB/1MB body limits, rate limiting, sanitized DB errors, tracing, graceful shutdown, deep `/health`, root `/api/admin/status`.
 > - **Backups:** 3-slot compressed gzip rotation (`latest`/`mid`/`old`, 5-day maturity) plus untouched `pre-migration`, `VACUUM INTO` + `quick_check` + atomic 0600 writes, daily `PRAGMA optimize`/`wal_checkpoint(PASSIVE)`.
-> - **Frontend:** lazy IntersectionObserver mural with culling and PNG/SVG export; cached Path2D/sampled engine with static layer and tiled dot grid; coalesced pointer input, palm rejection, coarse selection handles, vector-first eyedropper; in-memory idempotent outbox with retries/Retry-Discard banner and serialized smart erase; reconnect/backoff/visibility resync; modal accessibility/focus traps, history views, beforeunload guard, reduced-motion playback, recenter/fit (`F`/`0`), frame scrubber; modular docs/archive layout.
+> - **Frontend:** lazy IntersectionObserver mural with culling and a download panel (single/all-individual/comic, PNG/JPG/WebP/SVG, preview); cached Path2D/sampled engine with static layer and tiled dot grid; coalesced pointer input, palm rejection, coarse selection handles, vector-first eyedropper sampled at most once per animation frame without `willReadFrequently`; zoom range `1e-6..1e6` and stroke size `1e-6..1e6`; shaped loading transition with delayed status text; in-memory idempotent outbox with retries/Retry-Discard banner and serialized smart erase; reconnect/backoff/visibility resync; modal accessibility/focus traps, history views, beforeunload guard, reduced-motion playback, fit drawing in the finish toolbar (`F`/`0`); modular docs/archive layout.
 > - **Deployment:** `ops/` is parameterized via `OUTDRAW_DOMAIN`, `OUTDRAW_FRONTEND_URL`, `OUTDRAW_SSH_HOST`, and `PUBLIC_API_URL`; systemd/Caddy hardened with security headers.
 >
 > Where this note conflicts with older prose below, this note and `AGENTS.md` are authoritative.
@@ -268,7 +268,7 @@ The primary key is `(game_id, frame_index)`. SQLite does not enforce "at most on
 | `game_id` | INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE | part of primary key |
 | `seq` | INTEGER NOT NULL | game-wide action sequence, zero-based |
 | `player_id` | INTEGER NOT NULL REFERENCES players(id) | author of the action |
-| `kind` | INTEGER NOT NULL CHECK IN (0,1) | `0` stroke, `1` erase |
+| `kind` | INTEGER NOT NULL CHECK IN (0,1,2,3) | `0` stroke, `1` erase, `2` zoom-aware stroke, `3` wide stroke |
 | `payload` | BLOB NOT NULL | compact binary payload without kind byte |
 
 The table is `WITHOUT ROWID` with primary key `(game_id, seq)`. Sequence numbers are per game, not per frame. A frame's `end_seq` is the sequence of the last visible/recorded action in that frame; a new frame starts with `end_seq` equal to the previous frame's last sequence, or `-1` if there is no previous frame.
@@ -686,7 +686,7 @@ For a finished frame, replay fits the saved crop into the current viewport using
 ```text
 fit = min(viewport_width * 0.96 / cam_w,
           viewport_height * 0.96 / cam_h)
-zoom = clamp(fit, 0.0001, 10000)
+zoom = clamp(fit, 0.000001, 1000000)
 ```
 
 This keeps the entire framed region visible on both desktop and portrait/mobile viewports. Frames from older databases without `cam_w`/`cam_h` use a legacy 3:2 reference crop (`1146 x 764` world units divided by the saved zoom).
@@ -1173,7 +1173,7 @@ CORS restricts browser origins to the GitHub Pages origin and local/LAN developm
 | Maximum encoded points | `65535` |
 | Default static width scale | `128` (1.0x) |
 | Legacy dynamic width range | `64..220` |
-| Camera zoom range | `1e-4 .. 1e4` |
+| Camera zoom range | `1e-6 .. 1e6` |
 | Saved-crop contain margin | `0.96` |
 | Legacy crop reference | `1146 x 764` world units |
 | Animation duration | `500..1100` ms |

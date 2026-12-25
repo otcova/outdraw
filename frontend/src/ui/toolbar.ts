@@ -27,6 +27,7 @@ export interface ToolbarCallbacks {
   onRedo(): void;
   onBackToDrawing(): void;
   onCameraFinish(): void;
+  onCameraFit(): void;
 }
 
 const PALETTE: Array<{ hex: string; name: string }> = [
@@ -47,8 +48,8 @@ const PALETTE: Array<{ hex: string; name: string }> = [
 ];
 
 const SIZE_PRESETS = [3, 5, 8, 12, 18, 24];
-const SIZE_MIN = 0.1;
-const SIZE_MAX = 6553.5;
+const SIZE_MIN = 0.000001;
+const SIZE_MAX = 1000000;
 const CUSTOM_KEY = 'outdraw.custom-colors';
 const LEGACY_CUSTOM_KEY = 'house-draw.custom-colors';
 const LEGACY_RECENT_KEY = 'house-draw.recent-colors';
@@ -67,11 +68,11 @@ function clampByte(n: number): number {
 
 function clampSize(size: number): number {
   if (!Number.isFinite(size) || size <= 0) return SIZE_MIN;
-  return Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(size * 10) / 10));
+  return Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(size * 1e6) / 1e6));
 }
 
 function formatSize(size: number): string {
-  return String(Math.round(size * 10) / 10);
+  return String(Math.round(size * 1e6) / 1e6);
 }
 
 function displaySizePx(size: number): number {
@@ -237,6 +238,7 @@ export class Toolbar {
   private undoBtn: HTMLButtonElement;
   private redoBtn: HTMLButtonElement;
   private cameraFinishBtn: HTMLButtonElement;
+  private cameraFitBtn: HTMLButtonElement;
   private backBtn: HTMLButtonElement;
   private swatches: Array<{ hex: string; button: HTMLButtonElement }> = [];
   private sizeOptions: Array<{ value: number; button: HTMLButtonElement }> = [];
@@ -330,6 +332,15 @@ export class Toolbar {
       'tool-btn labeled primary',
     );
     this.cameraGroup.appendChild(this.cameraFinishBtn);
+
+    this.cameraFitBtn = makeLabeledButton(
+      'fit',
+      'Fit drawing',
+      'Fit drawing in view',
+      18,
+      'tool-btn labeled camera-fit-btn',
+    );
+    this.cameraGroup.appendChild(this.cameraFitBtn);
 
     // Color palette popover: default palette and custom colors.
     this.colorPopover = el('div', 'toolbar-popover color-popover');
@@ -804,6 +815,7 @@ export class Toolbar {
     this.bindHoldButton(this.undoBtn, () => this.callbacks.onUndo());
     this.bindHoldButton(this.redoBtn, () => this.callbacks.onRedo());
     this.cameraFinishBtn.addEventListener('click', () => this.callbacks.onCameraFinish());
+    this.cameraFitBtn.addEventListener('click', () => this.callbacks.onCameraFit());
     this.backBtn.addEventListener('click', () => this.callbacks.onBackToDrawing());
   }
 
@@ -1045,6 +1057,7 @@ export class Toolbar {
     this.colorBtn.disabled = state.disabled;
     this.sizeBtn.disabled = state.disabled;
     this.cameraFinishBtn.disabled = state.cameraDisabled;
+    this.cameraFitBtn.disabled = state.cameraDisabled;
     this.backBtn.disabled = state.cameraDisabled;
   }
 

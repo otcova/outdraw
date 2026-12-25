@@ -680,7 +680,7 @@ pub async fn post_action(
             )
             .optional()?;
         match target_kind {
-            Some(0 | 2) => {}
+            Some(0 | 2 | 3) => {}
             Some(_) => {
                 return Err(ApiError::bad_request(
                     "invalid_erase",
@@ -812,7 +812,7 @@ pub async fn post_actions_batch(
                 )
                 .optional()?;
             match target_kind {
-                Some(0 | 2) => {}
+                Some(0 | 2 | 3) => {}
                 Some(_) => {
                     return Err(ApiError::bad_request(
                         "invalid_erase",

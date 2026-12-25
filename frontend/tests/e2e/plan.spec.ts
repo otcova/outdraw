@@ -234,6 +234,7 @@ test('non-root host settings gate and canvas cursor modes', async ({
     if (msg.text().includes('willReadFrequently')) warnings.push(msg.text());
   });
   const canvas = page.locator('.draw-canvas');
+  await expect(page.locator('.game-view')).not.toHaveClass(/game-loading/);
   await expect(canvas).toBeVisible();
   await expect(canvas).toHaveClass(/brush-cursor/);
 
@@ -264,6 +265,12 @@ test('non-root host settings gate and canvas cursor modes', async ({
   });
   await expect(createConfirm).toBeVisible();
   await createConfirm.getByRole('button', { name: 'Cancel' }).click();
+  const transferBtn = gameSettings.getByRole('button', { name: 'Transfer Host' });
+  await expect(transferBtn).toBeDisabled();
+  await expect(transferBtn).toHaveAttribute(
+    'title',
+    'Invite another member to the game before transferring host.',
+  );
   await gameSettings.locator('button[title="Close"]').click();
 
   const box = await canvas.boundingBox();
@@ -295,14 +302,14 @@ test('non-root host settings gate and canvas cursor modes', async ({
   await page.mouse.up({ button: 'middle' });
   expect(warnings).toEqual([]);
 
-  // Ctrl+wheel zooms gently instead of jumping several hundred percent.
+  // Standalone zoom-reset and fit buttons stay removed; wheel zoom is handled
+  // by the canvas without changing cursor mode.
+  await expect(page.locator('.canvas-zoom-btn')).toHaveCount(0);
+  await expect(page.locator('.canvas-recenter-btn')).toHaveCount(0);
   await page.keyboard.down('Control');
   await page.mouse.wheel(0, -100);
   await page.keyboard.up('Control');
-  const zoomAfterWheel = await page.locator('.canvas-zoom-btn').textContent();
-  const zoomPercent = Number.parseInt(zoomAfterWheel ?? '', 10);
-  expect(zoomPercent).toBeGreaterThan(100);
-  expect(zoomPercent).toBeLessThan(150);
+  await expect(canvas).toHaveClass(/picker-cursor/);
 
   await page.keyboard.press('b');
   await expect(canvas).toHaveClass(/brush-cursor/);
@@ -320,24 +327,48 @@ test('non-root host settings gate and canvas cursor modes', async ({
   ).toBe('none');
 });
 
-test('root admin can transfer host of any game', async ({ page, request }) => {
+test('root transfers host from game settings using only members', async ({
+  page,
+  request,
+}) => {
   const root = rootToken();
   const bob = await createPlayer(request, root, 'transfer-bob');
   const carol = await createPlayer(request, root, 'transfer-carol');
+  await createPlayer(request, root, 'transfer-nonmember');
   const title = `Transfer Game ${Date.now()}`;
   const gameId = await createGame(request, bob.token, title);
+  const invite = await request.post(`${apiBase}/api/games/${gameId}/invite`, {
+    headers: { Authorization: `Bearer ${bob.token}` },
+    data: { username: carol.username, role: 'painter', create_if_missing: false },
+  });
+  expect(invite.ok()).toBeTruthy();
+  const accept = await request.post(
+    `${apiBase}/api/games/${gameId}/invitations/accept`,
+    { headers: { Authorization: `Bearer ${carol.token}` } },
+  );
+  expect(accept.ok()).toBeTruthy();
 
   await page.goto(`/#${root}`);
   await expect(page.locator('.root-panel')).toBeVisible();
-  await page.locator(`button[title="Transfer host for ${title}"]`).click();
+  const row = page.locator('.root-row', { hasText: title });
+  await expect(row).toBeVisible();
+  await expect(row.locator('button[title^="Transfer host"]')).toHaveCount(0);
+  await row.locator('button[title="Open game"]').click();
+  await expect(page.locator('.game-view')).not.toHaveClass(/game-loading/);
+  await expect(page.locator('.top-title')).toHaveText(title);
+  await page.locator('.game-top-left button[title^="Settings"]').click();
+  const settings = page.getByRole('dialog', { name: 'Game Settings' });
+  const transferBtn = settings.getByRole('button', { name: 'Transfer Host' });
+  await expect(transferBtn).toBeEnabled();
+  await transferBtn.click();
+
   const modal = page.getByRole('dialog', { name: 'Transfer Host' });
   await expect(modal).toBeVisible();
+  const options = await modal.locator('select option').allTextContents();
+  expect(options).toEqual([carol.username]);
   await modal.locator('select').selectOption(String(carol.id));
   await modal.getByRole('button', { name: 'Confirm Transfer' }).click();
   await expect(modal).toHaveCount(0);
-  await expect(
-    page.locator('.root-row', { hasText: title }).getByText(`host ${carol.username}`),
-  ).toBeVisible();
 
   const metaRes = await request.get(`${apiBase}/api/games/${gameId}/meta`, {
     headers: { Authorization: `Bearer ${carol.token}` },

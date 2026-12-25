@@ -314,7 +314,7 @@ export class ApiClient {
 
   async postAction(
     gameId: number,
-    kind: 0 | 1 | 2,
+    kind: 0 | 1 | 2 | 3,
     payload: Uint8Array,
     idempotencyKey?: string,
   ) {
@@ -344,7 +344,7 @@ export class ApiClient {
 
   async postActionsBatch(
     gameId: number,
-    items: Array<{ kind: 0 | 1 | 2; payload: Uint8Array }>,
+    items: Array<{ kind: 0 | 1 | 2 | 3; payload: Uint8Array }>,
     idempotencyKey?: string,
   ) {
     if (items.length === 0 || items.length > 500) {

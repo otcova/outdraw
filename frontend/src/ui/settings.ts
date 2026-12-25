@@ -439,8 +439,14 @@ export class SettingsModal {
       const otherMembers = meta.members.filter((m) => !m.is_host);
       const transferBtn = el('button', 'tool-btn', 'Transfer Host');
       transferBtn.type = 'button';
-      transferBtn.disabled =
-        readOnly || (!me.is_root && otherMembers.length === 0);
+      const transferDisabledReason = readOnly
+        ? 'Transferring host is unavailable in read-only mode.'
+        : otherMembers.length === 0
+          ? 'Invite another member to the game before transferring host.'
+          : null;
+      transferBtn.disabled = transferDisabledReason !== null;
+      transferBtn.title =
+        transferDisabledReason ?? 'Transfer host to another member';
       if (!readOnly) {
         transferBtn.addEventListener('click', () => {
           void this.openTransferModal();
@@ -539,23 +545,9 @@ export class SettingsModal {
     const meta = this.meta;
     const me = this.me;
     if (!meta || !me || this.api.isViewingAs()) return;
-    let candidates = meta.members
+    const candidates = meta.members
       .filter((m) => !m.is_host)
       .map((m) => ({ id: m.id, username: m.username }));
-    if (me.is_root) {
-      try {
-        const players = await this.api.listPlayers();
-        const hostId = meta.members.find((m) => m.is_host)?.id;
-        candidates = players
-          .filter((p) => p.id !== hostId)
-          .map((p) => ({ id: p.id, username: p.username }));
-      } catch (err) {
-        this.notice = { text: errorMessage(err), tone: 'error' };
-        this.render();
-        return;
-      }
-    }
-    if (!this.openFlag || this.api.isViewingAs()) return;
     this.transferOverlay.innerHTML = '';
     const card = el('div', 'modal-card modal-card-small');
     card.tabIndex = -1;

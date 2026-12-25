@@ -69,7 +69,7 @@ export function transformSelectionStroke(
     points,
     baseWidth:
       kind === 'scale'
-        ? Math.max(0.1, Math.min(6553.5, stroke.baseWidth * factor))
+        ? Math.max(0.000001, Math.min(1000000, stroke.baseWidth * factor))
         : stroke.baseWidth,
   };
   next.bbox = computeStrokeBBox(next);

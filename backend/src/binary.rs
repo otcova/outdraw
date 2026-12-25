@@ -5,8 +5,15 @@ pub const MAX_U32: u32 = u32::MAX;
 /// Validates an action payload (without the leading kind byte).
 pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
     match kind {
-        0 | 2 => {
-            let header_len = if kind == 2 { 19 } else { 18 };
+        0 | 2 | 3 => {
+            let wide = kind == 3;
+            let header_len = if wide {
+                21
+            } else if kind == 2 {
+                19
+            } else {
+                18
+            };
             if payload.len() < header_len {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
@@ -19,31 +26,54 @@ pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
                     "Stroke pen type must be 0 or 1",
                 ));
             }
-            let base_width_x10 = u16::from_le_bytes([payload[5], payload[6]]);
-            if base_width_x10 == 0 {
+            if wide {
+                let base_width =
+                    f32::from_le_bytes([payload[5], payload[6], payload[7], payload[8]]);
+                if !base_width.is_finite() || base_width <= 0.0 {
+                    return Err(ApiError::bad_request(
+                        "invalid_stroke",
+                        "Stroke base width must be finite and positive",
+                    ));
+                }
+            } else if u16::from_le_bytes([payload[5], payload[6]]) == 0 {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
                     "Stroke base width must be positive",
                 ));
             }
-            let x0 = f32::from_le_bytes([payload[9], payload[10], payload[11], payload[12]]);
-            let y0 = f32::from_le_bytes([payload[13], payload[14], payload[15], payload[16]]);
+            let x0_off = if wide { 11 } else { 9 };
+            let y0_off = if wide { 15 } else { 13 };
+            let x0 = f32::from_le_bytes([
+                payload[x0_off],
+                payload[x0_off + 1],
+                payload[x0_off + 2],
+                payload[x0_off + 3],
+            ]);
+            let y0 = f32::from_le_bytes([
+                payload[y0_off],
+                payload[y0_off + 1],
+                payload[y0_off + 2],
+                payload[y0_off + 3],
+            ]);
             if !x0.is_finite() || !y0.is_finite() {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
                     "Stroke origin must be finite",
                 ));
             }
-            if kind == 2 {
-                let delta_exp = payload[18] as i8;
-                if !(-16..=8).contains(&delta_exp) {
+            if kind == 2 || kind == 3 {
+                let exp_off = if wide { 20 } else { 18 };
+                let delta_exp = payload[exp_off] as i8;
+                if !(-24..=8).contains(&delta_exp) {
                     return Err(ApiError::bad_request(
                         "invalid_stroke",
-                        "Stroke delta exponent must be between -16 and 8",
+                        "Stroke delta exponent must be between -24 and 8",
                     ));
                 }
             }
-            let point_count = u16::from_le_bytes([payload[7], payload[8]]) as usize;
+            let count_off = if wide { 9 } else { 7 };
+            let point_count =
+                u16::from_le_bytes([payload[count_off], payload[count_off + 1]]) as usize;
             if point_count == 0 {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
@@ -75,7 +105,7 @@ pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
         }
         _ => Err(ApiError::bad_request(
             "invalid_action_kind",
-            "Action kind must be a stroke (0, 2) or erase (1)",
+            "Action kind must be a stroke (0, 2, 3) or erase (1)",
         )),
     }
 }
@@ -156,5 +186,21 @@ mod tests {
         validate_payload(2, &p).unwrap();
         p[18] = 9;
         assert_eq!(validate_payload(2, &p).unwrap_err().error, "invalid_stroke");
+    }
+
+    #[test]
+    fn validates_wide_stroke_payloads() {
+        let mut p = vec![10, 20, 30, 255, 0];
+        p.extend_from_slice(&0.001f32.to_le_bytes());
+        p.extend_from_slice(&1u16.to_le_bytes());
+        p.extend_from_slice(&1.5f32.to_le_bytes());
+        p.extend_from_slice(&(-2.5f32).to_le_bytes());
+        p.push(128);
+        p.push((-24i8) as u8);
+        validate_payload(3, &p).unwrap();
+        p[5..9].copy_from_slice(&0.0f32.to_le_bytes());
+        assert_eq!(validate_payload(3, &p).unwrap_err().error, "invalid_stroke");
+        p[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert_eq!(validate_payload(3, &p).unwrap_err().error, "invalid_stroke");
     }
 }

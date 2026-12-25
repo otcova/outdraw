@@ -2,7 +2,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 1;
+pub const LATEST_SCHEMA_VERSION: i64 = 2;
 
 /// Schema v1 is the clean pre-launch baseline. Future releases add entries to
 /// `MIGRATIONS` and bump `LATEST_SCHEMA_VERSION`.
@@ -75,7 +75,25 @@ CREATE INDEX idx_actions_game_group ON actions(game_id, group_id);
 "#;
 
 /// Future migrations are appended here as `(target_version, sql)` entries.
-const MIGRATIONS: &[(i64, &str)] = &[];
+const MIGRATIONS: &[(i64, &str)] = &[(
+    2,
+    r#"
+CREATE TABLE actions_v2 (
+    game_id   INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+    seq       INTEGER NOT NULL,
+    player_id INTEGER NOT NULL REFERENCES players(id),
+    kind      INTEGER NOT NULL CHECK (kind IN (0, 1, 2, 3)),
+    payload   BLOB NOT NULL,
+    group_id  INTEGER,
+    PRIMARY KEY (game_id, seq)
+) WITHOUT ROWID;
+INSERT INTO actions_v2 (game_id, seq, player_id, kind, payload, group_id)
+    SELECT game_id, seq, player_id, kind, payload, group_id FROM actions;
+DROP TABLE actions;
+ALTER TABLE actions_v2 RENAME TO actions;
+CREATE INDEX idx_actions_game_group ON actions(game_id, group_id);
+"#,
+)];
 
 pub fn open(path: &str) -> Result<Connection, String> {
     open_with_backup(path, None)
@@ -113,9 +131,12 @@ pub fn open_with_backup(path: &str, backup_dir: Option<&Path>) -> Result<Connect
             );
         }
         conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {SCHEMA_V1} PRAGMA user_version = {LATEST_SCHEMA_VERSION}; COMMIT;"
+            "BEGIN IMMEDIATE; {SCHEMA_V1} PRAGMA user_version = 1; COMMIT;"
         ))
         .map_err(|e| format!("initialize schema: {e}"))?;
+        if LATEST_SCHEMA_VERSION > 1 {
+            apply_migrations(&conn, 1)?;
+        }
         return Ok(conn);
     }
 

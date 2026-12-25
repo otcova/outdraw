@@ -565,48 +565,143 @@ select {
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
+  background: var(--bg);
 }
-.canvas-recenter-btn {
+.game-top-left,
+.game-top-right,
+.bottom-dock,
+.draw-canvas {
+  transition: opacity 0.22s ease;
+}
+.game-view.game-loading .game-top-left,
+.game-view.game-loading .game-top-right,
+.game-view.game-loading .bottom-dock,
+.game-view.game-loading .draw-canvas {
+  opacity: 0;
+  pointer-events: none;
+}
+.game-loading-shell {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  pointer-events: none;
+  transition: opacity 0.22s ease;
+}
+.game-loading-shell.is-leaving {
+  opacity: 0;
+}
+.loading-top-left,
+.loading-dock-shape {
   position: absolute;
-  right: 14px;
-  bottom: 88px;
-  z-index: 35;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.9);
-  color: var(--text);
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  box-shadow: 0 3px 10px rgba(30, 28, 20, 0.12);
-}
-.canvas-recenter-btn:hover {
-  background: #fff;
-}
-.canvas-zoom-btn {
-  position: absolute;
-  right: 14px;
-  bottom: 130px;
-  z-index: 35;
-  min-width: 44px;
-  height: 26px;
-  padding: 0 7px;
-  border-radius: 8px;
+  gap: 8px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.9);
-  color: var(--muted);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-  box-shadow: 0 3px 10px rgba(30, 28, 20, 0.1);
+  background: linear-gradient(
+    100deg,
+    rgba(255, 255, 255, 0.95) 20%,
+    #f4f1e9 40%,
+    rgba(255, 255, 255, 0.95) 60%
+  );
+  background-size: 220% 100%;
+  box-shadow: 0 2px 8px rgba(30, 28, 20, 0.08);
+  animation: game-loading-shimmer 1.5s ease-in-out infinite;
+  overflow: hidden;
 }
-.canvas-zoom-btn:hover {
-  color: var(--text);
-  background: #fff;
+.loading-top-left {
+  top: 12px;
+  left: 12px;
+  height: 40px;
+  width: min(250px, calc(100vw - 24px));
+  padding: 0 9px;
+  border-radius: 12px;
+}
+.loading-pill-icon {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  background: #e9e5db;
+}
+.loading-pill-icon.small {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  margin-left: 4px;
+}
+.loading-pill-bar {
+  height: 9px;
+  flex: 1 1 auto;
+  border-radius: 999px;
+  background: #e9e5db;
+}
+.loading-pill-bar.short {
+  flex: 0 0 42px;
+}
+.loading-dock-shape {
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  height: 52px;
+  width: min(540px, calc(100vw - 16px));
+  padding: 0 11px;
+  border-radius: 15px;
+  gap: 6px;
+  box-shadow: var(--shadow);
+}
+.loading-tool-circle {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  border-radius: 8px;
+  background: #e9e5db;
+}
+.loading-tool-circle.wide {
+  width: 40px;
+}
+.loading-tool-sep {
+  width: 1px;
+  height: 22px;
+  flex: 0 0 auto;
+  background: var(--border);
+  margin: 0 2px;
+}
+.loading-tool-bar {
+  width: 58px;
+  height: 24px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: #e9e5db;
+}
+.game-loading-label {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 44;
+  transform: translate(-50%, calc(-50% + 6px));
+  padding: 8px 13px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 10px rgba(30, 28, 20, 0.08);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.28s ease, transform 0.28s ease;
+}
+.game-loading-label.is-visible {
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+@keyframes game-loading-shimmer {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -20% 0;
+  }
 }
 .draw-canvas.brush-cursor {
   cursor: none;
@@ -1346,16 +1441,6 @@ select {
   background: rgba(255, 255, 255, 0.24);
 }
 
-.playback-scrubber {
-  width: 92px;
-  accent-color: #2563eb;
-  cursor: pointer;
-}
-@media (max-width: 480px) {
-  .playback-scrubber {
-    width: 62px;
-  }
-}
 .playback-root {
   position: static;
   display: flex;
@@ -1517,27 +1602,6 @@ select {
   object-fit: contain;
   background: #fbfaf6;
 }
-.mural-card-actions {
-  display: inline-flex;
-  gap: 4px;
-  flex: 0 0 auto;
-}
-.mural-export-btn {
-  border: 1px solid var(--border);
-  background: var(--surface-soft);
-  color: var(--muted);
-  font: inherit;
-  font-size: 10px;
-  font-weight: 700;
-  border-radius: 5px;
-  padding: 2px 5px;
-  cursor: pointer;
-  user-select: none;
-}
-.mural-export-btn:hover {
-  color: var(--text);
-  background: #fff;
-}
 .mural-card.in-progress {
   border-color: #93b4ff;
   box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.1);
@@ -1557,19 +1621,27 @@ select {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  padding: 9px 11px;
+  padding: 7px 7px 7px 11px;
   font-size: 12px;
 }
-.mural-frame-num {
-  font-weight: 650;
-  flex: 0 0 auto;
+.mural-caption-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
-.mural-meta {
-  color: var(--muted);
-  margin-left: auto;
+.mural-author {
+  color: var(--text);
+  font-weight: 650;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.mural-card-download {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  color: var(--muted);
 }
 .mural-progress-badge {
   background: #e0ecff;
@@ -1970,6 +2042,103 @@ select {
   padding-bottom: 20px;
 }
 
+/* -------------------------------------------------------------- downloads */
+
+.modal-card-download {
+  max-width: 760px;
+}
+.download-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.download-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.download-field .select-input {
+  flex: 0 0 auto;
+  width: 100%;
+}
+.download-preview-section .section-title {
+  margin-bottom: 8px;
+}
+.download-preview {
+  min-height: 180px;
+  max-height: min(48vh, 440px);
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-soft);
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.download-preview-grid-mode {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+.download-preview-single {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.download-preview-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #fbfaf6;
+  box-shadow: 0 1px 5px rgba(30, 28, 20, 0.12);
+}
+.download-preview-comic {
+  border-radius: 6px;
+}
+.download-preview-caption {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--muted);
+}
+.download-preview-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px;
+}
+.download-preview-item {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+}
+.download-preview-item .download-preview-canvas {
+  width: 100%;
+  border-radius: 0;
+  box-shadow: none;
+}
+.download-preview-author {
+  padding: 7px 9px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.download-actions {
+  margin-top: 16px;
+}
+
 /* ------------------------------------------------------------------ fatal */
 
 .fatal-overlay {
@@ -2010,6 +2179,30 @@ select {
     left: 8px;
     gap: 0;
     padding: 0 3px 0 2px;
+  }
+  .loading-top-left {
+    top: 10px;
+    left: 8px;
+    height: 36px;
+    width: min(210px, calc(100vw - 16px));
+  }
+  .loading-dock-shape {
+    bottom: 10px;
+    height: 46px;
+    width: calc(100vw - 16px);
+    gap: 4px;
+    padding: 0 8px;
+  }
+  .loading-tool-circle {
+    width: 24px;
+    height: 24px;
+  }
+  .loading-tool-circle.wide {
+    width: 32px;
+  }
+  .loading-tool-bar {
+    width: 40px;
+    height: 22px;
   }
   .game-top-right {
     top: 10px;

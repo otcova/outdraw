@@ -1,6 +1,11 @@
 import type { Action, Camera, GameMeta, Stroke } from '../types';
-import { drawStroke } from '../canvas/engine';
-import { strokeHalfWidth } from '../binary';
+import {
+  DOWNLOAD_CARD_H,
+  DOWNLOAD_CARD_W,
+  DownloadModal,
+  paintDrawing,
+  type DownloadDrawing,
+} from './download';
 import { makeIconButton, setIcon } from './icons';
 import { copyText, el, playerUrl } from './utils';
 
@@ -10,81 +15,13 @@ export interface MuralCurrentView {
   worldHeight: number;
 }
 
-const CARD_W = 480;
-const CARD_H = 320;
+const CARD_W = DOWNLOAD_CARD_W;
+const CARD_H = DOWNLOAD_CARD_H;
 
-interface MuralEntry {
-  frameIndex: number;
+interface MuralEntry extends DownloadDrawing {
   card: HTMLDivElement;
   media: HTMLDivElement;
-  strokes: Stroke[];
-  cam: Camera;
-  worldW: number;
-  worldH: number;
   rendered: boolean;
-}
-
-function rgbaCss(stroke: Stroke): string {
-  const [r, g, b, a] = stroke.color;
-  return `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`;
-}
-
-function svgForDrawing(entry: MuralEntry): string {
-  const left = entry.cam.x - entry.worldW / 2;
-  const top = entry.cam.y - entry.worldH / 2;
-  const parts = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${left} ${top} ${entry.worldW} ${entry.worldH}" width="${CARD_W * 3}" height="${CARD_H * 3}">`,
-    `<rect x="${left}" y="${top}" width="${entry.worldW}" height="${entry.worldH}" fill="#fbfaf6"/>`,
-  ];
-  const inCrop = (s: Stroke) =>
-    s.bbox[2] >= left &&
-    s.bbox[0] <= left + entry.worldW &&
-    s.bbox[3] >= top &&
-    s.bbox[1] <= top + entry.worldH;
-  for (const stroke of entry.strokes) {
-    if (!inCrop(stroke)) continue;
-    const color = rgbaCss(stroke);
-    const pts = stroke.points;
-    if (pts.length === 0) continue;
-    if (pts.length === 1) {
-      parts.push(
-        `<circle cx="${pts[0].x}" cy="${pts[0].y}" r="${strokeHalfWidth(stroke, pts[0].widthScale)}" fill="${color}"/>`,
-      );
-      continue;
-    }
-    if (stroke.penType === 0) {
-      const d = pts
-        .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(3)} ${p.y.toFixed(3)}`)
-        .join(' ');
-      parts.push(
-        `<path d="${d}" fill="none" stroke="${color}" stroke-width="${stroke.baseWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
-      );
-    } else {
-      for (let i = 1; i < pts.length; i++) {
-        const a = pts[i - 1];
-        const b = pts[i];
-        const width =
-          (strokeHalfWidth(stroke, a.widthScale) +
-            strokeHalfWidth(stroke, b.widthScale));
-        parts.push(
-          `<line x1="${a.x.toFixed(3)}" y1="${a.y.toFixed(3)}" x2="${b.x.toFixed(3)}" y2="${b.y.toFixed(3)}" stroke="${color}" stroke-width="${width.toFixed(2)}" stroke-linecap="round"/>`,
-        );
-      }
-    }
-  }
-  parts.push('</svg>');
-  return parts.join('');
-}
-
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export class MuralView {
@@ -93,10 +30,13 @@ export class MuralView {
   private title: HTMLHeadingElement;
   private shareNote: HTMLSpanElement;
   private shareBtn: HTMLButtonElement;
+  private downloadBtn: HTMLButtonElement;
+  private downloadModal: DownloadModal;
   private grid: HTMLDivElement;
   private isOpenFlag = false;
   private onCloseCallback: (() => void) | null = null;
   private shareUrl = '';
+  private gameTitle = '';
   private shareNoteTimer: number | null = null;
   private observer: IntersectionObserver | null = null;
   private renderToken = 0;
@@ -150,12 +90,23 @@ export class MuralView {
       void this.copyShareLink();
     });
     actions.appendChild(this.shareBtn);
+    this.downloadBtn = makeIconButton(
+      'download',
+      'Download all drawings',
+      18,
+      'icon-btn mural-download-btn',
+    );
+    this.downloadBtn.addEventListener('click', () => {
+      this.openDownloadAll();
+    });
+    actions.appendChild(this.downloadBtn);
     header.appendChild(actions);
     this.overlay.appendChild(header);
 
     this.grid = el('div', 'mural-grid');
     this.overlay.appendChild(this.grid);
     this.root.appendChild(this.overlay);
+    this.downloadModal = new DownloadModal(this.root);
   }
 
   isOpen(): boolean {
@@ -189,6 +140,15 @@ export class MuralView {
     }
   }
 
+  openDownloadAll(): void {
+    if (this.entries.length === 0) return;
+    this.downloadModal.open(this.entries, {
+      scope: 'all',
+      selectedIndex: 0,
+      title: this.gameTitle,
+    });
+  }
+
   show(
     meta: GameMeta,
     actions: Action[],
@@ -196,13 +156,16 @@ export class MuralView {
     onSelectFrame: (frameIndex: number) => void,
     onClose?: () => void,
   ): void {
+    this.downloadModal.close();
     this.teardownRender();
     this.isOpenFlag = true;
+    this.gameTitle = meta.title;
     this.onCloseCallback = onClose ?? null;
     this.grid.innerHTML = '';
     this.title.textContent = `${meta.title} Mural`;
     this.shareUrl = meta.share_token ? playerUrl(meta.share_token) : '';
     this.shareBtn.style.display = this.shareUrl ? '' : 'none';
+    this.downloadBtn.style.display = meta.frames.length > 0 ? '' : 'none';
     if (this.shareNoteTimer !== null) {
       window.clearTimeout(this.shareNoteTimer);
       this.shareNoteTimer = null;
@@ -241,7 +204,7 @@ export class MuralView {
       const cutoff = frame.is_open ? lastActionSeq : frame.end_seq;
       while (cursor < actions.length && actions[cursor].seq <= cutoff) {
         const action = actions[cursor];
-        if ((action.kind === 0 || action.kind === 2) && action.stroke) {
+        if (action.kind !== 1 && action.stroke) {
           visible.set(action.seq, { ...action.stroke, seq: action.seq });
         } else if (action.kind === 1 && action.targetSeq !== undefined) {
           visible.delete(action.targetSeq);
@@ -283,6 +246,7 @@ export class MuralView {
 
       const entry: MuralEntry = {
         frameIndex: frame.frame_index,
+        username: frame.author_username,
         card,
         media,
         strokes: Array.from(visible.values()),
@@ -293,31 +257,31 @@ export class MuralView {
       };
 
       const caption = el('div', 'mural-caption');
-      caption.appendChild(
-        el('span', 'mural-frame-num', `Drawing ${frame.frame_index + 1}`),
+      const captionLeft = el('div', 'mural-caption-left');
+      captionLeft.appendChild(
+        el('span', 'mural-author', frame.author_username),
       );
-      caption.appendChild(el('span', 'mural-meta', frame.author_username));
       if (frame.is_open) {
-        caption.appendChild(el('span', 'badge mural-progress-badge', 'In progress'));
+        captionLeft.appendChild(
+          el('span', 'badge mural-progress-badge', 'In progress'),
+        );
       }
-      const exportActions = el('div', 'mural-card-actions');
-      const pngBtn = el('button', 'mural-export-btn', 'PNG');
-      pngBtn.type = 'button';
-      pngBtn.title = 'Download PNG';
-      pngBtn.addEventListener('click', (e) => {
+      caption.appendChild(captionLeft);
+      const downloadBtn = makeIconButton(
+        'download',
+        'Download drawing',
+        17,
+        'icon-btn mural-card-download',
+      );
+      downloadBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        void this.exportPng(entry);
+        this.downloadModal.open(this.entries, {
+          scope: 'single',
+          selectedIndex: this.entries.indexOf(entry),
+          title: this.gameTitle,
+        });
       });
-      const svgBtn = el('button', 'mural-export-btn', 'SVG');
-      svgBtn.type = 'button';
-      svgBtn.title = 'Download SVG';
-      svgBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.exportSvg(entry);
-      });
-      exportActions.appendChild(pngBtn);
-      exportActions.appendChild(svgBtn);
-      caption.appendChild(exportActions);
+      caption.appendChild(downloadBtn);
       card.appendChild(caption);
 
       const select = () => {
@@ -325,7 +289,7 @@ export class MuralView {
         onSelectFrame(frame.frame_index);
       };
       card.addEventListener('click', (e) => {
-        if ((e.target as HTMLElement).closest('.mural-card-actions')) return;
+        if ((e.target as HTMLElement).closest('.mural-card-download')) return;
         select();
       });
       card.addEventListener('keydown', (e) => {
@@ -361,7 +325,14 @@ export class MuralView {
     if (token !== this.renderToken || entry.rendered) return;
     const ctx = this.sharedCtx;
     if (!ctx || entry.worldW <= 0 || entry.worldH <= 0) return;
-    this.drawEntryToCanvas(ctx, entry, this.sharedCanvas.width, this.sharedCanvas.height);
+    paintDrawing(
+      ctx,
+      entry,
+      0,
+      0,
+      this.sharedCanvas.width,
+      this.sharedCanvas.height,
+    );
     entry.rendered = true;
     this.sharedCanvas.toBlob((blob) => {
       if (!blob || token !== this.renderToken || !this.isOpenFlag) return;
@@ -375,61 +346,6 @@ export class MuralView {
       entry.media.innerHTML = '';
       entry.media.appendChild(img);
     }, 'image/png');
-  }
-
-  private drawEntryToCanvas(
-    ctx: CanvasRenderingContext2D,
-    entry: MuralEntry,
-    width: number,
-    height: number,
-  ): void {
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#fbfaf6';
-    ctx.fillRect(0, 0, width, height);
-    const scaleX = width / entry.worldW;
-    const scaleY = height / entry.worldH;
-    ctx.setTransform(
-      scaleX,
-      0,
-      0,
-      scaleY,
-      (-entry.cam.x * scaleX + width / 2),
-      (-entry.cam.y * scaleY + height / 2),
-    );
-    const left = entry.cam.x - entry.worldW / 2;
-    const right = entry.cam.x + entry.worldW / 2;
-    const top = entry.cam.y - entry.worldH / 2;
-    const bottom = entry.cam.y + entry.worldH / 2;
-    for (const stroke of entry.strokes) {
-      const [minX, minY, maxX, maxY] = stroke.bbox;
-      if (maxX < left || minX > right || maxY < top || minY > bottom) continue;
-      drawStroke(ctx, stroke);
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-  }
-
-  private async exportPng(entry: MuralEntry): Promise<void> {
-    if (entry.worldW <= 0 || entry.worldH <= 0) return;
-    const canvas = document.createElement('canvas');
-    const scale = 3;
-    canvas.width = CARD_W * scale;
-    canvas.height = CARD_H * scale;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    this.drawEntryToCanvas(ctx, entry, canvas.width, canvas.height);
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/png'),
-    );
-    if (blob) downloadBlob(blob, `outdraw-drawing-${entry.frameIndex + 1}.png`);
-  }
-
-  private exportSvg(entry: MuralEntry): void {
-    if (entry.worldW <= 0 || entry.worldH <= 0) return;
-    const svg = svgForDrawing(entry);
-    downloadBlob(
-      new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
-      `outdraw-drawing-${entry.frameIndex + 1}.svg`,
-    );
   }
 
   private teardownRender(): void {
@@ -448,6 +364,7 @@ export class MuralView {
 
   hide(): void {
     this.isOpenFlag = false;
+    this.downloadModal.close();
     this.overlay.style.display = 'none';
     this.teardownRender();
     this.grid.innerHTML = '';
