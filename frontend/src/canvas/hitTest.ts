@@ -1,5 +1,5 @@
 import { strokeHalfWidth } from '../binary.ts';
-import type { Stroke } from '../types';
+import type { Stroke } from '../types.ts';
 
 export function pointSegmentDistanceSq(
   px: number,
@@ -43,17 +43,16 @@ export function hitTestStroke(
   }
   const pts = stroke.points;
   if (pts.length === 0) return false;
-  const halfAt = (ws: number) => strokeHalfWidth(stroke, ws);
+  const half = strokeHalfWidth(stroke);
+  const r = radius + half;
   if (pts.length === 1) {
     const dx = wx - pts[0].x;
     const dy = wy - pts[0].y;
-    const r = radius + halfAt(pts[0].widthScale);
     return dx * dx + dy * dy <= r * r;
   }
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1];
     const b = pts[i];
-    const r = radius + Math.max(halfAt(a.widthScale), halfAt(b.widthScale));
     const dSq = pointSegmentDistanceSq(wx, wy, a.x, a.y, b.x, b.y);
     if (dSq <= r * r) return true;
   }
@@ -88,7 +87,7 @@ export function strokeIntersectsRect(
     x >= rx1 && x <= rx2 && y >= ry1 && y <= ry2;
   if (points.length === 1) {
     const p = points[0];
-    const half = strokeHalfWidth(stroke, p.widthScale);
+    const half = strokeHalfWidth(stroke);
     return (
       p.x >= rx1 - half &&
       p.x <= rx2 + half &&

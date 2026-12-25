@@ -187,3 +187,225 @@ test('game loading uses a matching placeholder and delays loading text', async (
   await expect(page.locator('.top-title')).toHaveText(title);
   await expect(page.locator('.game-loading-shell')).toHaveCount(0);
 });
+
+
+test('stroke size presets, default, and extreme custom sizes draw with exact f32 width', async ({
+  page,
+}) => {
+  await openRoot(page);
+  await createGame(page, `Stroke Sizes ${Date.now()}`);
+  const sizeBtn = page.locator('button[title^="Stroke size:"]');
+  await expect(sizeBtn).toHaveAttribute('title', /^Stroke size: 4( |$)/);
+
+  await sizeBtn.click();
+  const options = page.locator('.size-option');
+  await expect(options).toHaveCount(6);
+  expect(
+    await options.evaluateAll((els) => els.map((el) => el.getAttribute('title'))),
+  ).toEqual([
+    'Stroke size 1',
+    'Stroke size 2',
+    'Stroke size 4',
+    'Stroke size 8',
+    'Stroke size 16',
+    'Stroke size 32',
+  ]);
+
+  // The tiny custom width must neither round nor clamp to a larger value.
+  const input = page.locator('.size-current-input');
+  await input.fill('0.0001');
+  await input.press('Enter');
+  await expect(sizeBtn).toHaveAttribute('title', /^Stroke size: 0\.0001( |$)/);
+
+  const canvas = page.locator('.draw-canvas');
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('Canvas has no bounding box');
+  const actionPromise = page.waitForRequest(
+    (req) => req.method() === 'POST' && /\/api\/games\/\d+\/actions$/.test(req.url()),
+  );
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5, { steps: 6 });
+  await page.mouse.up();
+  const request = await actionPromise;
+  const body = request.postDataBuffer();
+  if (!body) throw new Error('Missing action request body');
+  expect(body[0]).toBe(0);
+  const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+  expect(dv.getFloat32(5, true)).toBeCloseTo(0.0001, 9);
+
+  // Twelve orders of magnitude in each direction remain available.
+  await sizeBtn.click();
+  await input.fill('1e-12');
+  await input.press('Enter');
+  await expect(sizeBtn).toHaveAttribute('title', /^Stroke size: 1e-12( |$)/);
+  await sizeBtn.click();
+  await input.fill('1e12');
+  await input.press('Enter');
+  await expect(sizeBtn).toHaveAttribute('title', /^Stroke size: 1000000000000( |$)/);
+
+  await sizeBtn.click();
+  await page.locator('.size-option[title="Stroke size 8"]').click();
+  await expect(sizeBtn).toHaveAttribute('title', /^Stroke size: 8( |$)/);
+});
+
+test('selection transform undo and redo act on the whole batch with one click', async ({
+  page,
+}) => {
+  await openRoot(page);
+  await createGame(page, `Selection Undo ${Date.now()}`);
+  const canvas = page.locator('.draw-canvas');
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('Canvas has no bounding box');
+  const y = box.y + box.height * 0.5;
+  const x0 = box.x + box.width * 0.35;
+  const x1 = box.x + box.width * 0.55;
+
+  const drawRequest = page.waitForRequest(
+    (req) => req.method() === 'POST' && /\/api\/games\/\d+\/actions$/.test(req.url()),
+  );
+  await page.mouse.move(x0, y);
+  await page.mouse.down();
+  await page.mouse.move(x1, y + 8, { steps: 8 });
+  await page.mouse.up();
+  await drawRequest;
+  const undo = page.locator('button[title^="Undo"]');
+  const redo = page.locator('button[title^="Redo"]');
+  await expect(undo).toBeEnabled();
+
+  await page.keyboard.press('v');
+  const midX = (x0 + x1) / 2;
+  await page.mouse.click(midX, y + 4);
+  await expect(canvas).toHaveClass(/select-cursor/);
+
+  const batchPromise = page.waitForResponse(
+    (res) => res.url().endsWith('/actions/batch') && res.request().method() === 'POST',
+  );
+  await page.mouse.move(midX, y + 4);
+  await page.mouse.down();
+  await page.mouse.move(midX + 90, y + 4, { steps: 8 });
+  await page.mouse.up();
+  const batchRes = await batchPromise;
+  expect(batchRes.ok()).toBeTruthy();
+  const batch = await batchRes.json();
+  expect(batch.last_seq - batch.first_seq + 1).toBe(2);
+  expect(batch.first_seq).toBe(1);
+  await expect(undo).toBeEnabled();
+
+  const undoPromise = page.waitForResponse(
+    (res) => res.url().endsWith('/undo') && res.request().method() === 'POST',
+  );
+  await undo.click();
+  const undoBody = await (await undoPromise).json();
+  expect(undoBody.deleted_from_seq).toBe(1);
+  expect(undoBody.deleted_count).toBe(2);
+  await expect(redo).toBeEnabled();
+
+  const redoBatchPromise = page.waitForResponse(
+    (res) => res.url().endsWith('/actions/batch') && res.request().method() === 'POST',
+  );
+  await redo.click();
+  const redoRes = await redoBatchPromise;
+  expect(redoRes.ok()).toBeTruthy();
+  const redoBatch = await redoRes.json();
+  expect(redoBatch.first_seq).toBe(1);
+  expect(redoBatch.last_seq).toBe(2);
+  await expect(undo).toBeEnabled();
+
+  // A single undo still reverts the redone operation as one group.
+  const undoAgainPromise = page.waitForResponse(
+    (res) => res.url().endsWith('/undo') && res.request().method() === 'POST',
+  );
+  await undo.click();
+  expect((await (await undoAgainPromise).json()).deleted_count).toBe(2);
+});
+
+test('mouse wheel zooms while trackpad scroll pans', async ({ page }) => {
+  await openRoot(page);
+  await createGame(page, `Wheel Input ${Date.now()}`);
+  const canvas = page.locator('.draw-canvas');
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('Canvas has no bounding box');
+  const centerX = box.x + box.width / 2;
+  const centerY = box.y + box.height / 2;
+
+  // Draw a thick stroke to the right of center, then switch to select mode so
+  // no pointer cursor overlay interferes with locating the ink.
+  await page.mouse.move(centerX + 60, centerY);
+  await page.mouse.down();
+  await page.mouse.move(centerX + 140, centerY, { steps: 8 });
+  await page.mouse.up();
+  await page.locator('button[title^="Undo"]').waitFor({ state: 'visible' });
+  await expect(page.locator('button[title^="Undo"]')).toBeEnabled();
+  await page.keyboard.press('v');
+  await page.mouse.move(box.x + 4, box.y + 4);
+
+  const inkCenter = () =>
+    canvas.evaluate((el: HTMLCanvasElement) => {
+      const ctx = el.getContext('2d');
+      if (!ctx) throw new Error('Missing 2D context');
+      const { width, height } = el;
+      const data = ctx.getImageData(0, 0, width, height).data;
+      let minX = width;
+      let minY = height;
+      let maxX = -1;
+      let maxY = -1;
+      for (let y = 0; y < height; y += 2) {
+        for (let x = 0; x < width; x += 2) {
+          const i = (y * width + x) * 4;
+          if (data[i] < 100 && data[i + 1] < 100 && data[i + 2] < 110) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX < 0) return null;
+      const rect = el.getBoundingClientRect();
+      const scaleX = rect.width / width;
+      const scaleY = rect.height / height;
+      return {
+        x: ((minX + maxX) / 2) * scaleX,
+        y: ((minY + maxY) / 2) * scaleY,
+        width: (maxX - minX) * scaleX,
+      };
+    });
+
+  await page.waitForTimeout(80);
+  const initial = await inkCenter();
+  expect(initial).not.toBeNull();
+  if (!initial) return;
+  expect(initial.x).toBeGreaterThan(box.width / 2 + 50);
+
+  // Plain mouse wheel zooms around the pointer, so the off-center ink moves
+  // farther from the canvas center and grows.
+  await page.mouse.move(centerX, centerY);
+  await page.mouse.wheel(0, -120);
+  await page.waitForTimeout(120);
+  const zoomed = await inkCenter();
+  expect(zoomed).not.toBeNull();
+  if (!zoomed) return;
+  expect(zoomed.x).toBeGreaterThan(initial.x + 10);
+  expect(zoomed.width).toBeGreaterThan(initial.width + 2);
+
+  // Wait past the gesture lock, then send a small trackpad delta. It pans
+  // rather than zooms, moving the ink down without moving it horizontally.
+  await page.mouse.move(box.x + 4, box.y + 4);
+  await page.waitForTimeout(220);
+  await canvas.dispatchEvent('wheel', {
+    deltaX: 0,
+    deltaY: 30,
+    deltaMode: 0,
+    clientX: centerX,
+    clientY: centerY,
+    bubbles: true,
+    cancelable: true,
+  });
+  await page.waitForTimeout(120);
+  const panned = await inkCenter();
+  expect(panned).not.toBeNull();
+  if (!panned) return;
+  expect(panned.y).toBeLessThan(zoomed.y - 10);
+  expect(Math.abs(panned.x - zoomed.x)).toBeLessThan(3);
+});

@@ -42,7 +42,6 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
 ];
 
 const STORAGE_PREFIX = 'outdraw.shortcuts.';
-const LEGACY_STORAGE_PREFIX = 'house-draw.shortcuts.';
 
 function isMac(): boolean {
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
@@ -57,9 +56,7 @@ function defaultMap(): ShortcutMap {
 export function loadShortcuts(playerId: number): ShortcutMap {
   const out = defaultMap();
   try {
-    const raw =
-      localStorage.getItem(`${STORAGE_PREFIX}${playerId}`) ??
-      localStorage.getItem(`${LEGACY_STORAGE_PREFIX}${playerId}`);
+    const raw = localStorage.getItem(`${STORAGE_PREFIX}${playerId}`);
     if (!raw) return out;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return out;

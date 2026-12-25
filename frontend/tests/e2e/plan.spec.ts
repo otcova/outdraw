@@ -59,7 +59,7 @@ test('session persistence, URL scrubbing, clear errors and forget device', async
   await expect(page.locator('.folder-username')).toHaveText(first.username);
   expect(page.url()).not.toContain(first.token);
 
-  // Legacy query-string token links are ignored.
+  // Query-string token links are ignored.
   const queryContext = await browser.newContext();
   const queryPage = await queryContext.newPage();
   await queryPage.goto(`${base}/?${first.token}`);

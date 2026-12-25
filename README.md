@@ -10,7 +10,7 @@ Outdraw is a standalone collaborative turn-based vector drawing game. Players ta
 
 - Secret player links (`/#<token>`), hashed at rest in SQLite, plus replaceable read-only game share links (`/#<share_token>`).
 - Turn-based frame locking, deferred frame creation for gestures, camera framing, finished-frame contain-fit restore, and a responsive mural with lazy rendering and a download panel (single, all files, or comic in PNG/JPG/WebP/SVG with preview).
-- Server-side undo with precise truncation history, client-side redo, smart erase, geometry-based marquee selection, and atomic multi-stroke batch transforms.
+- Group-aware server-side undo with precise truncation history, client-side redo, smart erase, geometry-based marquee selection, and atomic multi-stroke batch transforms.
 - Real-time updates over one scoped WebSocket per tab using single-use tickets, heartbeats, resync signals, and jittered reconnect/backoff. No polling.
 - In-memory optimistic outbox with idempotency keys, retries, and Retry/Discard controls. No offline drawing storage or server thumbnails.
 - Root Admin tools for players/games, invitations, role/host management, read-only "View as player" inspection, and `GET /api/admin/status`.
@@ -44,9 +44,9 @@ CLI flags override environment variables. Invalid `PORT` values, conflicting `--
 | - | `PUBLIC_FRONTEND_URL` | `http://localhost:3000` | Public origin printed in `--init-root` links |
 | - | `RUST_LOG` | `info` | Tracing filter |
 
-`--backup-pre-migration` creates `outdraw-pre-migration.db.gz` manually. Re-running `--init-root` issues a new root token and prints a new recovery link because plaintext tokens are never stored. `--prod` validation runs after these early-exit ops commands so they keep working when `outdraw.env` is sourced.
+Re-running `--init-root` issues a new root token and prints a new recovery link because plaintext tokens are never stored. `--prod` validation runs after these early-exit ops commands so they keep working when `outdraw.env` is sourced.
 
-Open the printed `/#<token>` link (or paste the full link or bare token into the landing form). Only fragment links are accepted; legacy `/?<token>` query links are not used. On boot the fragment is scrubbed from the address bar and the validated token is saved in browser `localStorage`, so reloads stay signed in until "Forget this device" or a new link replaces it. The frontend defaults its API base to `http://${window.location.hostname}:8080`; override at build/dev time with `PUBLIC_API_URL`.
+Open the printed `/#<token>` link (or paste the full link or bare token into the landing form). Only fragment links are accepted. On boot the fragment is scrubbed from the address bar and the validated token is saved in browser `localStorage`, so reloads stay signed in until "Forget this device" or a new link replaces it. The frontend defaults its API base to `http://${window.location.hostname}:8080`; override at build/dev time with `PUBLIC_API_URL`.
 
 ### LAN Testing
 
@@ -75,9 +75,7 @@ npm run build      # frontend/dist with relative asset paths
 - Player tokens are 22-char Base64URL strings. Player token hashes are stored as raw 32-byte `BLOB`s (SHA-256) and game share tokens as raw 16-byte `BLOB`s. Secret tokens are returned only on creation or `POST /api/players/{id}/new-token`; `GET /api/players` never exposes them. Root can inspect another player read-only with `X-Act-As-Player` on `GET`/`HEAD`/`OPTIONS` requests.
 - WebSocket connections use `POST /api/ws-ticket` (Bearer) or `POST /api/shares/{token}/ws-ticket`, then `GET /api/ws?ticket=<one-time-ticket>` (30 second TTL, single use).
 - Actions are compact binary BLOBs:
-  - Stroke kind `0`: legacy fixed-step (`0.25`) payload.
-  - Stroke kind `2`: same header plus `delta_exp: i8` (clamped `[-24, 8]`, step `2^delta_exp`), enabling accurate drawing at high zoom.
-  - Stroke kind `3`: wide-stroke variant using a `f32` base width and zoom-aware deltas for extreme stroke sizes.
+  - Stroke kind `0`: RGBA color, `f32` base width, point count, `f32` origin, `delta_exp: i8` (step `2^delta_exp`), then `i16 dx/dy` deltas.
   - Erase kind `1`: `u32 target_seq`.
 - `/actions` responses begin with `[revision u32][truncate_to u32]` followed by records `[seq u32][kind u8][payload_len u32][payload]`. Undo truncations are recorded by revision; `GET /actions` supports `ETag` / `If-None-Match`.
 - Multi-stroke selection transforms use `POST /api/games/{id}/actions/batch` (`count u16` + `[kind u8][len u32][payload]...`, max 500 items / 1 MB) committed atomically with a shared `group_id`.
@@ -105,7 +103,6 @@ Backups use `VACUUM INTO` + `PRAGMA quick_check` + gzip with `0600` permissions 
 - `outdraw-latest.db.gz` (overwritten daily)
 - `outdraw-mid.db.gz` (promoted to `old` after 5 days, then recopied from `latest`)
 - `outdraw-old.db.gz` (5–10 day safety net)
-- `outdraw-pre-migration.db.gz` (never touched by daily rotation; created before future schema migrations)
 
 Root-only `GET /api/admin/status` reports schema version, DB/WAL/SHM sizes, active WebSocket count, and backup status. Daily maintenance runs `PRAGMA optimize` and `PRAGMA wal_checkpoint(PASSIVE)`. `/health` performs a live SQLite check and returns `503` if unavailable.
 

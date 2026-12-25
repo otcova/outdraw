@@ -18,7 +18,6 @@ const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const LATEST_NAME: &str = "outdraw-latest.db.gz";
 const MID_NAME: &str = "outdraw-mid.db.gz";
 const OLD_NAME: &str = "outdraw-old.db.gz";
-const PRE_MIGRATION_NAME: &str = "outdraw-pre-migration.db.gz";
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct BackupStatus {
@@ -172,15 +171,6 @@ pub fn daily_rotation(
         }
     }
     Ok(latest)
-}
-
-/// Create a compressed snapshot that is never touched by daily rotation.
-pub fn create_pre_migration_backup(db_path: &Path, backup_dir: &Path) -> Result<PathBuf, String> {
-    fs::create_dir_all(backup_dir)
-        .map_err(|e| format!("create backup directory {}: {e}", backup_dir.display()))?;
-    let target = backup_dir.join(PRE_MIGRATION_NAME);
-    create_compressed_snapshot(db_path, &target)?;
-    Ok(target)
 }
 
 /// VACUUM INTO a temporary SQLite file, verify it with quick_check, compress
@@ -421,22 +411,6 @@ mod tests {
         drop(out);
         verify_sqlite(&unpacked).unwrap();
 
-        let _ = fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn pre_migration_backup_is_never_touched_by_daily_rotation() {
-        let root = temp_dir("premigration");
-        let source = make_source(&root.join("data"));
-        let backups = root.join("backups");
-        let pre = create_pre_migration_backup(&source, &backups).unwrap();
-        let before = fs::read(&pre).unwrap();
-
-        daily_rotation(&source, &backups, SystemTime::now()).unwrap();
-        daily_rotation(&source, &backups, SystemTime::now()).unwrap();
-
-        assert!(pre.exists());
-        assert_eq!(fs::read(&pre).unwrap(), before);
         let _ = fs::remove_dir_all(root);
     }
 

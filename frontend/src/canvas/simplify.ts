@@ -59,18 +59,3 @@ export function simplifyRDP(points: StrokePoint[], epsilon: number): StrokePoint
   }
   return out;
 }
-
-export function updateSmoothedSpeed(prev: number | null, instant: number): number {
-  if (prev === null) return instant;
-  return 0.7 * prev + 0.3 * instant;
-}
-
-/**
- * Maps smoothed pointer speed (px/ms) to width_scale in [64, 220].
- * Faster movement produces a thicker stroke, matching a brush that spreads
- * as it is dragged quickly.
- */
-export function speedToWidthScale(smoothedSpeed: number): number {
-  const t = Math.max(0, Math.min(1, smoothedSpeed / 2.5));
-  return Math.round(64 + 156 * t);
-}

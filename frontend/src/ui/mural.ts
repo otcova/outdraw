@@ -228,21 +228,10 @@ export class MuralView {
         : {
             x: frame.cam_x,
             y: frame.cam_y,
-            zoom: frame.cam_zoom > 0 ? frame.cam_zoom : 1,
+            zoom: frame.cam_zoom,
           };
-      let worldW: number;
-      let worldH: number;
-      if (frame.is_open) {
-        worldW = currentView.worldWidth;
-        worldH = currentView.worldHeight;
-      } else if (frame.cam_w > 0 && frame.cam_h > 0) {
-        worldW = frame.cam_w;
-        worldH = frame.cam_h;
-      } else {
-        const zoom = cam.zoom > 0 ? cam.zoom : 1;
-        worldW = 1146 / zoom;
-        worldH = 764 / zoom;
-      }
+      const worldW = frame.is_open ? currentView.worldWidth : frame.cam_w;
+      const worldH = frame.is_open ? currentView.worldHeight : frame.cam_h;
 
       const entry: MuralEntry = {
         frameIndex: frame.frame_index,

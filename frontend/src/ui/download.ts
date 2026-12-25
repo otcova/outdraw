@@ -89,29 +89,16 @@ function drawingSvgElements(drawing: DownloadDrawing): string[] {
     if (pts.length === 0) continue;
     if (pts.length === 1) {
       parts.push(
-        `<circle cx="${pts[0].x}" cy="${pts[0].y}" r="${strokeHalfWidth(stroke, pts[0].widthScale)}" fill="${color}"/>`,
+        `<circle cx="${pts[0].x}" cy="${pts[0].y}" r="${strokeHalfWidth(stroke)}" fill="${color}"/>`,
       );
       continue;
     }
-    if (stroke.penType === 0) {
-      const d = pts
-        .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(3)} ${p.y.toFixed(3)}`)
-        .join(' ');
-      parts.push(
-        `<path d="${d}" fill="none" stroke="${color}" stroke-width="${stroke.baseWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
-      );
-    } else {
-      for (let i = 1; i < pts.length; i++) {
-        const a = pts[i - 1];
-        const b = pts[i];
-        const width =
-          strokeHalfWidth(stroke, a.widthScale) +
-          strokeHalfWidth(stroke, b.widthScale);
-        parts.push(
-          `<line x1="${a.x.toFixed(3)}" y1="${a.y.toFixed(3)}" x2="${b.x.toFixed(3)}" y2="${b.y.toFixed(3)}" stroke="${color}" stroke-width="${width.toFixed(2)}" stroke-linecap="round"/>`,
-        );
-      }
-    }
+    const d = pts
+      .map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(3)} ${p.y.toFixed(3)}`)
+      .join(' ');
+    parts.push(
+      `<path d="${d}" fill="none" stroke="${color}" stroke-width="${stroke.baseWidth}" stroke-linecap="round" stroke-linejoin="round"/>`,
+    );
   }
   return parts;
 }

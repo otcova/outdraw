@@ -2,18 +2,18 @@
 
 > **Current implementation update (post-backlog).** Several details in the historical sections below are superseded by the current code and `AGENTS.md`:
 >
-> - **Schema v2 (`PRAGMA user_version = 2`):** clean v1 baseline migrated in place to allow stroke action kind `3`; `players.token_hash`, `truncations`, `actions.group_id`, and truncation watermark columns are in the baseline; read-only reader pool + single writer; ETag support on `/actions`.
-> - **Tokens & realtime:** player tokens are SHA-256 hashed and returned only once on creation/rotation; URLs use `/#<token>` with legacy `?` rewrite in the client. WebSockets authenticate with single-use 30s tickets from `POST /api/ws-ticket` / `POST /api/shares/{token}/ws-ticket`; events are scoped by game/player, revisioned, heartbeated, capped, and cancel sockets on token rotation.
-> - **Actions:** stroke kind `2` adds zoom-aware `delta_exp: i8` (`2^delta_exp`, clamp `[-24, 8]`); stroke kind `3` carries an `f32` base width for extreme stroke sizes; batch action endpoint commits selection transforms atomically with `group_id`; undo records precise truncations and group undo removes all batch rows.
-> - **Backend safety/ops:** compact binary validation (pen/base width/finite origin/target exists-stroke), auth before payload parsing, open-frame removal/demotion conflicts, spectator-host reopen protection, empty force-finish deletion, per-token/list secrecy, scoped CORS from `CORS_ORIGINS`, 16KB/512KB/1MB body limits, rate limiting, sanitized DB errors, tracing, graceful shutdown, deep `/health`, root `/api/admin/status`.
-> - **Backups:** 3-slot compressed gzip rotation (`latest`/`mid`/`old`, 5-day maturity) plus untouched `pre-migration`, `VACUUM INTO` + `quick_check` + atomic 0600 writes, daily `PRAGMA optimize`/`wal_checkpoint(PASSIVE)`.
-> - **Frontend:** lazy IntersectionObserver mural with culling and a download panel (single/all-individual/comic, PNG/JPG/WebP/SVG, preview); cached Path2D/sampled engine with static layer and tiled dot grid; coalesced pointer input, palm rejection, coarse selection handles, vector-first eyedropper sampled at most once per animation frame without `willReadFrequently`; zoom range `1e-6..1e6` and stroke size `1e-6..1e6`; shaped loading transition with delayed status text; in-memory idempotent outbox with retries/Retry-Discard banner and serialized smart erase; reconnect/backoff/visibility resync; modal accessibility/focus traps, history views, beforeunload guard, reduced-motion playback, fit drawing in the finish toolbar (`F`/`0`); modular docs/archive layout.
+> - **Schema v1 (`PRAGMA user_version = 1`):** one clean baseline schema; incompatible development databases are rejected and recreated rather than migrated. Read-only reader pool + single writer; ETag support on `/actions`.
+> - **Tokens & realtime:** player tokens are SHA-256 hashed and returned only once on creation/rotation; URLs use `/#<token>` fragment links only. WebSockets authenticate with single-use 30s tickets from `POST /api/ws-ticket` / `POST /api/shares/{token}/ws-ticket`; events are scoped by game/player, revisioned, heartbeated, capped, and cancel sockets on token rotation.
+> - **Actions:** one stroke kind `0` carries an `f32` base width and zoom-aware `delta_exp: i8` (`2^delta_exp`, clamp `[-24, 24]`); erase kind `1`; batch action endpoint commits selection transforms atomically with `group_id`; undo/redo treat each batch as one group.
+> - **Backend safety/ops:** compact binary validation (f32 base width/finite origin/positive crop dimensions/target exists-stroke), auth before payload parsing, open-frame removal/demotion conflicts, spectator-host reopen protection, empty force-finish deletion, per-token/list secrecy, scoped CORS from `CORS_ORIGINS`, 16KB/512KB/1MB body limits, rate limiting, sanitized DB errors, tracing, graceful shutdown, deep `/health`, root `/api/admin/status`.
+> - **Backups:** 3-slot compressed gzip rotation (`latest`/`mid`/`old`, 5-day maturity), `VACUUM INTO` + `quick_check` + atomic 0600 writes, daily `PRAGMA optimize`/`wal_checkpoint(PASSIVE)`.
+> - **Frontend:** lazy IntersectionObserver mural with culling and a download panel (single/all-individual/comic, PNG/JPG/WebP/SVG, preview); cached Path2D/sampled engine with static layer and tiled dot grid; coalesced pointer input, palm rejection, coarse selection handles, vector-first eyedropper sampled at most once per animation frame without `willReadFrequently`; static-width strokes with f32 width range `1e-12..1e12` (default `4`, presets `1, 2, 4, 8, 16, 32`), zoom range `1e-6..1e6`; mouse wheel zoom and touchpad pan; shaped loading transition with delayed status text; in-memory idempotent outbox with retries/Retry-Discard banner and serialized smart erase; reconnect/backoff/visibility resync; modal accessibility/focus traps, history views, beforeunload guard, reduced-motion playback, fit drawing in the finish toolbar (`F`/`0`); modular docs/archive layout.
 > - **Deployment:** `ops/` is parameterized via `OUTDRAW_DOMAIN`, `OUTDRAW_FRONTEND_URL`, `OUTDRAW_SSH_HOST`, and `PUBLIC_API_URL`; systemd/Caddy hardened with security headers.
 >
 > Where this note conflicts with older prose below, this note and `AGENTS.md` are authoritative.
 
 **Status:** current implementation  
-**Last updated:** 2026-12-22  
+**Last updated:** 2026-12-25
 **Scope:** backend, data model, protocol, frontend runtime, deployment, testing, and operational limits. Visual design and component-level UI styling are intentionally out of scope.
 
 ---
@@ -116,7 +116,7 @@ outdraw/
 │   │   ├── backup.rs        VACUUM INTO snapshots and tiered retention
 │   │   ├── auth.rs          token generation and Bearer authentication
 │   │   ├── binary.rs        payload validation and action stream framing
-│   │   ├── db.rs            schema and idempotent migrations
+│   │   ├── db.rs            schema and version check
 │   │   ├── error.rs         ApiError and JSON error conversion
 │   │   ├── models.rs        request/response structs
 │   │   └── routes/
@@ -141,7 +141,7 @@ outdraw/
 │   │   │   ├── engine.ts    canvas, camera, rendering, hit/color sampling
 │   │   │   ├── input.ts     Pointer Events, drawing, pan, pinch, wheel
 │   │   │   ├── camera.ts    saved-crop contain fit
-│   │   │   ├── simplify.ts  RDP simplification and width mapping
+│   │   │   ├── simplify.ts  RDP simplification
 │   │   │   └── hitTest.ts   exact segment/rectangle geometry
 │   │   └── ui/              folder/game/settings/mural controllers
 │   └── tests/binary.test.mjs
@@ -268,23 +268,14 @@ The primary key is `(game_id, frame_index)`. SQLite does not enforce "at most on
 | `game_id` | INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE | part of primary key |
 | `seq` | INTEGER NOT NULL | game-wide action sequence, zero-based |
 | `player_id` | INTEGER NOT NULL REFERENCES players(id) | author of the action |
-| `kind` | INTEGER NOT NULL CHECK IN (0,1,2,3) | `0` stroke, `1` erase, `2` zoom-aware stroke, `3` wide stroke |
+| `kind` | INTEGER NOT NULL CHECK IN (0,1) | `0` stroke, `1` erase |
 | `payload` | BLOB NOT NULL | compact binary payload without kind byte |
 
 The table is `WITHOUT ROWID` with primary key `(game_id, seq)`. Sequence numbers are per game, not per frame. A frame's `end_seq` is the sequence of the last visible/recorded action in that frame; a new frame starts with `end_seq` equal to the previous frame's last sequence, or `-1` if there is no previous frame.
 
-### 4.3 Migrations
+### 4.3 Schema versioning
 
-The database layer uses idempotent schema creation plus column-existence checks rather than a version table. Existing databases are upgraded in place:
-
-- Add `frames.started_at`, backfilled from `updated_at`.
-- Add `games.show_erased_strokes`.
-- Add `game_memberships.status`, defaulting existing memberships to accepted.
-- Add `players.created_by_game_id`.
-- Add `games.share_token`, generate tokens for existing games, and create a unique index.
-- Add `frames.cam_w` and `frames.cam_h`.
-
-Because the checks are based on `pragma_table_info`, they are safe to run repeatedly. There is no destructive migration and no explicit schema version marker.
+The database has one clean pre-launch schema stored at `PRAGMA user_version = 1`. On startup, a fresh database is initialized with that schema; any non-empty database with another version is rejected with an instruction to delete the development database. There are no backward-compatibility migrations.
 
 ### 4.4 Entity relationships
 
@@ -511,39 +502,34 @@ A stroke payload (without the leading kind byte) is:
 | Offset | Size | Type | Meaning |
 |---:|---:|---|---|
 | 0 | 4 | `u8[4]` | RGBA color |
-| 4 | 1 | `u8` | pen type (`0` static width, `1` legacy variable width) |
-| 5 | 2 | `u16 LE` | base width multiplied by 10 |
-| 7 | 2 | `u16 LE` | point count `N` |
-| 9 | 4 | `f32 LE` | first point x |
-| 13 | 4 | `f32 LE` | first point y |
-| 17 | 1 | `u8` | first point width scale (`128` = 1.0x) |
-| 18 | `5*(N-1)` | repeated | `dx i16 LE`, `dy i16 LE`, `widthScale u8` |
+| 4 | 4 | `f32 LE` | base width |
+| 8 | 2 | `u16 LE` | point count `N` |
+| 10 | 4 | `f32 LE` | first point x |
+| 14 | 4 | `f32 LE` | first point y |
+| 18 | 1 | `i8` | delta exponent in `[-24, 24]` |
+| 19 | `4*(N-1)` | repeated | `dx i16 LE`, `dy i16 LE` |
 
 The total payload length must be exactly:
 
 ```text
-18 + 5 * (N - 1)
+19 + 4 * (N - 1)
 ```
 
-`N` must be at least 1. Delta coordinates are quantized to quarter world units: the frontend multiplies each delta by 4, rounds to `i16`, and the decoder divides by 4. A single-point stroke is therefore 18 bytes.
+`N` must be at least 1. Deltas are quantized by `2^delta_exp`, chosen from the current zoom so sub-pixel accuracy survives. A single-point stroke is 19 bytes.
 
 #### Overflow handling
 
 The frontend encoder subdivides large jumps before quantizing:
 
 - It computes the largest absolute delta for a segment.
-- It inserts `ceil(maxAbs / 4000)` evenly spaced intermediate points.
-- It quantizes each substep to quarter units and clamps to `[-32768, 32767]`.
+- It inserts `ceil(maxAbs / (30000 * 2^delta_exp))` intermediate points.
+- It quantizes each substep to the active step and clamps to `[-32768, 32767]`.
 - It caps the encoded point count at 65,535 total points (`65534` deltas).
 
-This prevents large pointer movements from overflowing the `i16` delta fields.
+#### Width semantics
 
-#### Width and pen semantics
-
-- `baseWidth` is stored in tenths of a world unit in a `u16`.
-- `widthScale` is an unsigned 8-bit multiplier where `128` means 1.0x.
-- Static-width strokes use `penType = 0` and a width scale of `128`.
-- Legacy dynamic-width strokes use `penType = 1`. The renderer densely samples a Catmull-Rom-derived path and draws round-capped capsule segments with interpolated width. New UI strokes are static width.
+- `baseWidth` is a positive `f32` world-unit width; the UI accepts `1e-12..1e12`.
+- All strokes are static width. Rendering uses round caps/joins and corner-aware Catmull-Rom cubic Bézier paths.
 
 ### 7.3 Erase payload
 
@@ -599,7 +585,7 @@ Each record:
 `truncate_to` is either:
 
 - `0xFFFFFFFF`: normal incremental response; client should keep existing actions and append records after `after_seq`.
-- A sequence number: the client must discard actions at or above this point and rebuild from the returned records. This occurs when the client's `client_rev` is older than `games.last_undo_rev`.
+- A sequence number: the client must discard actions at or above this point and rebuild from the returned records. This occurs when the client's `client_rev` is older than the game's truncation floor revision.
 
 In the stale-client case, the server chooses the last finished frame's `end_seq + 1` as the cut point (or `0` when there is no finished frame), and starts returning records from that sequence.
 
@@ -648,8 +634,8 @@ The frontend defers calling `startFrame` until the pointer has actually moved. T
 
 ### 8.2 Undo and redo
 
-- **Undo** is server-authoritative. `POST /undo` deletes the action at `open_frame.end_seq`, decrements `end_seq`, and either updates the frame or deletes it if it becomes empty. It increments `revision` and sets `last_undo_rev` to the new revision.
-- **Redo** is client-side only. The frontend keeps a stack of popped actions. Redo starts/reuses the open frame and reposts the original kind/payload; the server assigns a new sequence. Redo history is cleared by new drawing actions.
+- **Undo** is server-authoritative. `POST /undo` deletes the latest action, or every row in its batch group, decrements `end_seq`, and either updates the frame or deletes it if it becomes empty. It increments `revision` and records the precise truncation.
+- **Redo** is client-side only. The frontend keeps a stack of undo groups, restores a whole group in order (reposting batches as batches), and clears redo history on new drawing actions.
 - The client optimistically pops the last action before the undo request. If the request fails, it restores the action.
 - Undo of an empty open frame deletes it and releases the lock.
 - Holding the undo/redo controls repeats the action through a pointer-repeat timer; each repeated operation still respects the pending-write and capability guards.
@@ -689,11 +675,11 @@ fit = min(viewport_width * 0.96 / cam_w,
 zoom = clamp(fit, 0.000001, 1000000)
 ```
 
-This keeps the entire framed region visible on both desktop and portrait/mobile viewports. Frames from older databases without `cam_w`/`cam_h` use a legacy 3:2 reference crop (`1146 x 764` world units divided by the saved zoom).
+This keeps the entire framed region visible on both desktop and portrait/mobile viewports. Every finished frame has a saved positive crop.
 
-`POST /frames/finish` validates that camera values are finite, zoom is positive, and crop dimensions are non-negative. If the open frame has no actions, it deletes the frame and returns `finished: false, frame_deleted: true`.
+`POST /frames/finish` validates that camera values are finite, zoom and crop dimensions are positive. If the open frame has no actions, it deletes the frame and returns `finished: false, frame_deleted: true`.
 
-`POST /frames/force-finish` is host/root only. It optionally accepts the same camera payload; if supplied, it saves the crop while preserving the original author. The frontend "Frame and finish" flow enters camera mode for the other player's open drawing and submits the selected crop.
+`POST /frames/force-finish` is host/root only and requires the same camera payload, saving the crop while preserving the original author. The frontend "Frame and finish" flow enters camera mode for the other player's open drawing and submits the selected crop.
 
 ### 8.5 Playback
 
@@ -861,7 +847,8 @@ The select tool supports marquee selection, additive selection with Shift, move,
 - `strokeIntersectsRect` tests stroke points inside the rectangle plus centerline segment/rectangle intersection using Liang-Barsky clipping. Single-point strokes use their radius.
 - Transform previews are rendered locally by replacing selected strokes with transformed copies.
 - Commit order is: append all transformed strokes first, then append erase actions for the original sequences. This ensures the final visual state is the transformed content and the originals are hidden.
-- Transform scaling clamps base width to the wire format range and recomputes bounding boxes.
+- Transform scaling clamps base width to the UI range (`1e-12..1e12`) and recomputes bounding boxes.
+- A selection transform is committed as one batch group; undo restores the originals with one click and redo reapplies the whole transform with one click.
 
 ### 10.8 Canvas engine
 
@@ -870,7 +857,6 @@ The select tool supports marquee selection, additive selection with Shift, move,
 - Rendering fills a warm background, draws a dynamic dot grid, applies the camera transform, and draws only strokes whose bounding boxes intersect the viewport.
 - Dot-grid spacing is chosen from powers of ten to stay performant at extreme zoom.
 - Static strokes are traced as corner-aware Catmull-Rom-derived cubic Bézier runs. Sharp turns above roughly 70 degrees are treated as intentional corners; smooth runs are rounded.
-- Legacy variable-width strokes are sampled densely and rendered as round-capped capsule segments with interpolated width.
 - Preview strokes are drawn with slight transparency; marquee and selection overlays are drawn in screen/world space with zoom-compensated line widths.
 
 ### 10.9 Input controller
@@ -887,11 +873,11 @@ The input controller handles Pointer Events:
   - Pinch zoom and pan around the midpoint are applied.
   - No empty frame is left behind.
 - Wheel:
-  - Ctrl/Meta + wheel (trackpad pinch) zooms around the cursor with exponential scaling.
-  - Plain wheel/trackpad scroll pans.
+  - Physical mouse wheel zooms around the cursor; Ctrl/Meta + wheel or trackpad pinch always zooms.
+  - Trackpad scroll pans; gesture mode is locked briefly to keep momentum consistent.
 - Eraser radius is `(10 + size * 0.6) / zoom` world units, with hit testing against the topmost visible stroke.
 - Stroke points are ignored until movement exceeds 0.35 CSS pixels.
-- On stroke completion, Ramer-Douglas-Peucker simplification uses epsilon `1.5 / zoom`; legacy dynamic width uses smoothed speed mapped to a width scale in `[64, 220]`.
+- On stroke completion, Ramer-Douglas-Peucker simplification uses epsilon `1.5 / zoom`.
 
 ### 10.10 Local persistence
 
@@ -900,7 +886,7 @@ Only UI preferences are stored in `localStorage`:
 - `outdraw.custom-colors`
 - `outdraw.shortcuts.<playerId>`
 
-Legacy `house-draw.*` keys are read as fallbacks. There is no offline drawing queue, no IndexedDB, and no server thumbnail cache.
+There is no backward-compatibility key fallback, no offline drawing queue, no IndexedDB, and no server thumbnail cache.
 
 ---
 
@@ -1011,7 +997,7 @@ Retention policy:
 - Always keep the single most recent backup overall.
 - Only strict `outdraw-YYYY-MM-DD.db` filenames are considered; manual backups and unrelated files are ignored.
 
-The snapshot is a clean, standalone SQLite database suitable for restoring while the source uses WAL. A cold backup remains the safest option if the host itself is being retired: stop the backend and copy the database plus `-wal`/`-shm` sidecars together. Because schema migrations are idempotent and run at startup, restoring an older snapshot is supported.
+The snapshot is a clean, standalone SQLite database suitable for restoring while the source uses WAL. A cold backup remains the safest option if the host itself is being retired: stop the backend and copy the database plus `-wal`/`-shm` sidecars together. Snapshots from the current schema restore directly; development snapshots from older schemas must be recreated.
 
 ### 11.5 Observability
 
@@ -1132,7 +1118,7 @@ CORS restricts browser origins to the GitHub Pages origin and local/LAN developm
 - No offline drawing queue. Failed writes are discarded after the outbox is cleared.
 - The client reloads the full action history when it detects a gap or stale truncation.
 - Large games keep all actions in memory in the browser.
-- The UI preference schema has a legacy fallback but no versioned migration framework.
+- The UI preference schema has no legacy fallback or migration framework.
 
 ### 14.4 Operations
 
@@ -1166,16 +1152,15 @@ CORS restricts browser origins to the GitHub Pages origin and local/LAN developm
 | Realtime reconnect multiplier | `1.5` |
 | Realtime reconnect cap | `5000` ms |
 | Realtime sync debounce | `90` ms |
-| Stroke payload base length | `18` bytes |
-| Stroke delta record | `5` bytes (`i16 dx`, `i16 dy`, `u8 widthScale`) |
-| Stroke delta quantization | quarter world units (`*4` encode, `/4` decode) |
-| Frontend delta subdivision threshold | `4000` world units per substep |
+| Stroke payload base length | `19` bytes |
+| Stroke delta record | `4` bytes (`i16 dx`, `i16 dy`) |
+| Stroke delta quantization | `2^delta_exp` with exponent in `-24..24` |
+| Frontend delta subdivision threshold | `30000` quantized units per substep |
 | Maximum encoded points | `65535` |
-| Default static width scale | `128` (1.0x) |
-| Legacy dynamic width range | `64..220` |
+| Stroke width range | `1e-12..1e12` world units |
+| Default stroke size / presets | `4` / `1, 2, 4, 8, 16, 32` |
 | Camera zoom range | `1e-6 .. 1e6` |
 | Saved-crop contain margin | `0.96` |
-| Legacy crop reference | `1146 x 764` world units |
 | Animation duration | `500..1100` ms |
 | RDP epsilon | `1.5 / zoom` |
 | Eraser radius | `(10 + size * 0.6) / zoom` |
@@ -1207,7 +1192,7 @@ Common JSON error codes emitted by the backend:
 | `invalid_action_kind` | 400 | Action kind is not 0 or 1. |
 | `invalid_stroke` | 400 | Stroke payload is malformed or has a length mismatch. |
 | `invalid_erase` | 400 | Erase payload is not exactly 4 bytes. |
-| `invalid_camera` | 400 | Camera values are non-finite, zoom is non-positive, or crop is negative. |
+| `invalid_camera` | 400 | Camera values are non-finite or zoom/crop dimensions are non-positive. |
 | `cannot_remove_host` | 400 | Attempt to remove the current host. |
 | `invitation_not_found` | 404 | No pending invitation for the player. |
 | `constraint_violation` | 409 | Generic SQLite constraint conflict. |

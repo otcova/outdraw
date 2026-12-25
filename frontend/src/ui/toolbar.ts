@@ -1,4 +1,4 @@
-import type { RGBA, ToolState } from '../types';
+import { STROKE_SIZE_MAX, STROKE_SIZE_MIN, type RGBA, type ToolState } from '../types';
 import { makeIconButton, makeLabeledButton } from './icons';
 import { el, hexToRgba, rgbaCss, rgbaToHex, rgbaToHex8 } from './utils';
 
@@ -47,12 +47,8 @@ const PALETTE: Array<{ hex: string; name: string }> = [
   { hex: '#e5e1d8', name: 'Sand' },
 ];
 
-const SIZE_PRESETS = [3, 5, 8, 12, 18, 24];
-const SIZE_MIN = 0.000001;
-const SIZE_MAX = 1000000;
+const SIZE_PRESETS = [1, 2, 4, 8, 16, 32];
 const CUSTOM_KEY = 'outdraw.custom-colors';
-const LEGACY_CUSTOM_KEY = 'house-draw.custom-colors';
-const LEGACY_RECENT_KEY = 'house-draw.recent-colors';
 const CUSTOM_LIMIT = 14;
 const PALETTE_RGB = new Set(PALETTE.map((entry) => entry.hex.toLowerCase()));
 
@@ -67,19 +63,19 @@ function clampByte(n: number): number {
 }
 
 function clampSize(size: number): number {
-  if (!Number.isFinite(size) || size <= 0) return SIZE_MIN;
-  return Math.min(SIZE_MAX, Math.max(SIZE_MIN, Math.round(size * 1e6) / 1e6));
+  if (!Number.isFinite(size) || size <= 0) return STROKE_SIZE_MIN;
+  return Math.min(STROKE_SIZE_MAX, Math.max(STROKE_SIZE_MIN, size));
 }
 
 function formatSize(size: number): string {
-  return String(Math.round(size * 1e6) / 1e6);
+  return String(size);
 }
 
 function displaySizePx(size: number): number {
   // Presets and the compact toolbar gauge stay readable for arbitrarily large
   // stroke sizes by using a gentle log curve above the preset range.
-  if (size <= 24) return Math.max(3, size);
-  return Math.min(24, 3 + Math.log2(size / 24) * 3.4);
+  if (size <= 32) return Math.max(2, Math.min(24, size));
+  return Math.min(24, 3 + Math.log2(size / 32) * 3.4);
 }
 
 function rgbToHsv(r: number, g: number, b: number): HsvColor {
@@ -166,26 +162,7 @@ function applySwatchStyle(node: HTMLElement, color: RGBA): void {
 function loadCustomColors(): RGBA[] {
   let values: unknown[] = [];
   try {
-    let raw: string | null = null;
-    try {
-      raw = localStorage.getItem(CUSTOM_KEY);
-    } catch {
-      raw = null;
-    }
-    if (!raw) {
-      try {
-        raw = localStorage.getItem(LEGACY_CUSTOM_KEY);
-      } catch {
-        raw = null;
-      }
-    }
-    if (!raw) {
-      try {
-        raw = localStorage.getItem(LEGACY_RECENT_KEY);
-      } catch {
-        raw = null;
-      }
-    }
+    const raw = localStorage.getItem(CUSTOM_KEY);
     if (raw) {
       const parsed: unknown = JSON.parse(raw);
       if (Array.isArray(parsed)) values = parsed;
@@ -821,7 +798,6 @@ export class Toolbar {
 
   setMode(mode: ToolState['mode']): void {
     this.tool.mode = mode;
-    if (mode === 'pen') this.tool.penType = 0;
     this.syncToolUI();
     this.callbacks.onToolChange(this.getTool());
   }
@@ -900,7 +876,6 @@ export class Toolbar {
       ...tool,
       color: [...tool.color] as ToolState['color'],
       size: clampSize(tool.size),
-      penType: 0,
     };
     this.syncToolUI();
   }
@@ -913,7 +888,6 @@ export class Toolbar {
   getTool(): ToolState {
     return {
       mode: this.tool.mode,
-      penType: this.tool.penType,
       color: [...this.tool.color] as ToolState['color'],
       size: this.tool.size,
     };

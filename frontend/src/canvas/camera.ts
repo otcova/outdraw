@@ -10,8 +10,6 @@ export interface SavedCrop {
 
 const ZOOM_MIN = 0.000001;
 const ZOOM_MAX = 1000000;
-export const LEGACY_CROP_W = 1146;
-export const LEGACY_CROP_H = 764;
 
 /**
  * Restore a finished frame at the largest zoom that keeps its saved crop fully
@@ -24,13 +22,8 @@ export function fitCameraToCrop(
   viewportH: number,
   margin = 0.96,
 ): Camera {
-  const savedZoom = frame.cam_zoom > 0 ? frame.cam_zoom : 1;
-  let worldW = frame.cam_w;
-  let worldH = frame.cam_h;
-  if (!(worldW > 0 && worldH > 0)) {
-    worldW = LEGACY_CROP_W / savedZoom;
-    worldH = LEGACY_CROP_H / savedZoom;
-  }
+  const worldW = Math.max(1e-12, frame.cam_w);
+  const worldH = Math.max(1e-12, frame.cam_h);
   const width = Math.max(1, viewportW);
   const height = Math.max(1, viewportH);
   const fit = Math.min((width * margin) / worldW, (height * margin) / worldH);

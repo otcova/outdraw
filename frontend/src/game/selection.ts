@@ -1,6 +1,6 @@
 import { computeStrokeBBox, strokeHalfWidth } from '../binary.ts';
 import { strokeIntersectsRect } from '../canvas/hitTest.ts';
-import type { Stroke } from '../types.ts';
+import { STROKE_SIZE_MAX, STROKE_SIZE_MIN, type Stroke } from '../types.ts';
 
 export interface SelectionTransform {
   kind: 'move' | 'scale' | 'turn';
@@ -69,7 +69,7 @@ export function transformSelectionStroke(
     points,
     baseWidth:
       kind === 'scale'
-        ? Math.max(0.000001, Math.min(1000000, stroke.baseWidth * factor))
+        ? Math.max(STROKE_SIZE_MIN, Math.min(STROKE_SIZE_MAX, stroke.baseWidth * factor))
         : stroke.baseWidth,
   };
   next.bbox = computeStrokeBBox(next);

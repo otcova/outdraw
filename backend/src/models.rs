@@ -151,20 +151,11 @@ pub struct MetaResp {
 
 #[derive(Debug, Deserialize)]
 pub struct FinishFrameReq {
-    #[serde(default)]
     pub cam_x: f64,
-    #[serde(default)]
     pub cam_y: f64,
-    #[serde(default = "default_zoom")]
     pub cam_zoom: f64,
-    #[serde(default)]
     pub cam_w: f64,
-    #[serde(default)]
     pub cam_h: f64,
-}
-
-fn default_zoom() -> f64 {
-    1.0
 }
 
 fn clean_text(

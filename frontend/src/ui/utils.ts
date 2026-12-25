@@ -64,7 +64,7 @@ export async function copyText(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // Fall through to legacy copy.
+    // Fall back to execCommand when the Clipboard API is unavailable.
   }
   try {
     const ta = document.createElement('textarea');

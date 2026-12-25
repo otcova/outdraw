@@ -131,37 +131,26 @@ async fn request_json(
     (status, json)
 }
 
-fn stroke_payload(x: f32) -> Vec<u8> {
+fn stroke_payload_with_width(x: f32, base_width: f32) -> Vec<u8> {
     let mut p = Vec::new();
     p.extend_from_slice(&[10, 20, 30, 255]); // color
-    p.push(0); // pen type
-    p.extend_from_slice(&25u16.to_le_bytes()); // base width
+    p.extend_from_slice(&base_width.to_le_bytes()); // f32 base width
     p.extend_from_slice(&1u16.to_le_bytes()); // point count
     p.extend_from_slice(&x.to_le_bytes());
     p.extend_from_slice(&0.0f32.to_le_bytes());
-    p.push(128);
-    assert_eq!(p.len(), 18);
+    p.push((-2i8) as u8); // delta exponent
+    assert_eq!(p.len(), 19);
     p
+}
+
+fn stroke_payload(x: f32) -> Vec<u8> {
+    stroke_payload_with_width(x, 2.5)
 }
 
 fn stroke_action_body(x: f32) -> Vec<u8> {
     let mut body = vec![0u8];
     body.extend_from_slice(&stroke_payload(x));
     body
-}
-
-fn wide_stroke_payload(x: f32, base_width: f32) -> Vec<u8> {
-    let mut p = Vec::new();
-    p.extend_from_slice(&[10, 20, 30, 255]);
-    p.push(0);
-    p.extend_from_slice(&base_width.to_le_bytes());
-    p.extend_from_slice(&1u16.to_le_bytes());
-    p.extend_from_slice(&x.to_le_bytes());
-    p.extend_from_slice(&0.0f32.to_le_bytes());
-    p.push(128);
-    p.push((-24i8) as u8);
-    assert_eq!(p.len(), 21);
-    p
 }
 
 fn erase_action_body(target: u32) -> Vec<u8> {
@@ -391,32 +380,26 @@ async fn frame_locking_conflict_and_idempotent_start() {
 }
 
 #[tokio::test]
-async fn wide_kind3_stroke_roundtrips_and_can_be_erased() {
+async fn f32_stroke_roundtrips_at_extreme_widths_and_can_be_erased() {
     let (app, _, root_token) = test_app();
-    let game_id = create_game(&app, &root_token, "Wide Stroke").await;
+    let game_id = create_game(&app, &root_token, "Stroke Widths").await;
     let start = format!("/api/games/{game_id}/frames/start");
     let actions = format!("/api/games/{game_id}/actions");
     request_json(&app, Method::POST, &start, Some(&root_token), None).await;
 
-    let mut wide = vec![3u8];
-    wide.extend_from_slice(&wide_stroke_payload(1.5, 0.000001));
-    let (status, _) = request(&app, Method::POST, &actions, Some(&root_token), Some(wide)).await;
-    assert_eq!(status, StatusCode::CREATED);
+    for (index, width) in [1e-12f32, 0.0001, 1e12].into_iter().enumerate() {
+        let mut body = vec![0u8];
+        body.extend_from_slice(&stroke_payload_with_width(1.5 + index as f32, width));
+        let (status, _) =
+            request(&app, Method::POST, &actions, Some(&root_token), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
     let (status, _) = request(
         &app,
         Method::POST,
         &actions,
         Some(&root_token),
-        Some(stroke_action_body(2.0)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
-    let (status, _) = request(
-        &app,
-        Method::POST,
-        &actions,
-        Some(&root_token),
-        Some(erase_action_body(0)),
+        Some(erase_action_body(1)),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -583,7 +566,7 @@ async fn undo_sync_truncation_and_fresh_client() {
         Method::POST,
         &finish,
         Some(&root_token),
-        Some(json!({"cam_x": 5.0, "cam_y": 6.0, "cam_zoom": 1.5})),
+        Some(json!({"cam_x": 5.0, "cam_y": 6.0, "cam_zoom": 1.5, "cam_w": 480.0, "cam_h": 320.0})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -713,7 +696,7 @@ async fn meta_force_finish_reopen_and_invite_permissions() {
         Method::POST,
         &format!("/api/games/{game_id}/frames/force-finish"),
         Some(&root_token),
-        None,
+        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1192,7 +1175,7 @@ async fn reopen_after_rewrite_uses_precise_truncation_history() {
         Method::POST,
         &finish,
         Some(&root_token),
-        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0})),
+        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1226,7 +1209,7 @@ async fn reopen_after_rewrite_uses_precise_truncation_history() {
         Method::POST,
         &finish,
         Some(&root_token),
-        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0})),
+        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1244,7 +1227,7 @@ async fn reopen_after_rewrite_uses_precise_truncation_history() {
     assert_eq!(truncate_to, 1);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].0, 1);
-    let replacement_x = f32::from_le_bytes(records[0].2[9..13].try_into().unwrap());
+    let replacement_x = f32::from_le_bytes(records[0].2[10..14].try_into().unwrap());
     assert_eq!(replacement_x, 9.0);
 }
 
@@ -1272,7 +1255,7 @@ async fn spectator_host_cannot_reopen_and_force_finish_deletes_empty_frame() {
         Method::POST,
         &finish,
         Some(&host_token),
-        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0})),
+        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
     )
     .await;
 
@@ -1310,7 +1293,7 @@ async fn spectator_host_cannot_reopen_and_force_finish_deletes_empty_frame() {
         Method::POST,
         &format!("/api/games/{game_id}/frames/force-finish"),
         Some(&root_token),
-        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0})),
+        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1324,7 +1307,7 @@ async fn spectator_host_cannot_reopen_and_force_finish_deletes_empty_frame() {
         Method::POST,
         &format!("/api/games/{game_id}/frames/force-finish"),
         Some(&root_token),
-        None,
+        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1386,7 +1369,7 @@ async fn cannot_remove_or_demote_player_with_open_frame() {
         Method::POST,
         &format!("/api/games/{game_id}/frames/force-finish"),
         Some(&root_token),
-        None,
+        Some(json!({"cam_x": 0.0, "cam_y": 0.0, "cam_zoom": 1.0, "cam_w": 480.0, "cam_h": 320.0})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -1788,7 +1771,7 @@ async fn ws_ticket_routes_and_admin_status() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(status_body["schema_version"], 2);
+    assert_eq!(status_body["schema_version"], 1);
     assert_eq!(status_body["active_ws"], 0);
     assert!(status_body.get("database").is_some());
 }

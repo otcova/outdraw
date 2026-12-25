@@ -1,87 +1,52 @@
 use crate::error::ApiError;
 
 pub const MAX_U32: u32 = u32::MAX;
+const STROKE_HEADER_LEN: usize = 19;
+const POINT_BYTES: usize = 4;
+const DELTA_EXP_MIN: i8 = -24;
+const DELTA_EXP_MAX: i8 = 24;
 
 /// Validates an action payload (without the leading kind byte).
 pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
     match kind {
-        0 | 2 | 3 => {
-            let wide = kind == 3;
-            let header_len = if wide {
-                21
-            } else if kind == 2 {
-                19
-            } else {
-                18
-            };
-            if payload.len() < header_len {
+        0 => {
+            if payload.len() < STROKE_HEADER_LEN {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
                     "Stroke payload too short",
                 ));
             }
-            if !matches!(payload[4], 0 | 1) {
+            let base_width = f32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]]);
+            if !base_width.is_finite() || base_width <= 0.0 {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
-                    "Stroke pen type must be 0 or 1",
+                    "Stroke base width must be finite and positive",
                 ));
             }
-            if wide {
-                let base_width =
-                    f32::from_le_bytes([payload[5], payload[6], payload[7], payload[8]]);
-                if !base_width.is_finite() || base_width <= 0.0 {
-                    return Err(ApiError::bad_request(
-                        "invalid_stroke",
-                        "Stroke base width must be finite and positive",
-                    ));
-                }
-            } else if u16::from_le_bytes([payload[5], payload[6]]) == 0 {
-                return Err(ApiError::bad_request(
-                    "invalid_stroke",
-                    "Stroke base width must be positive",
-                ));
-            }
-            let x0_off = if wide { 11 } else { 9 };
-            let y0_off = if wide { 15 } else { 13 };
-            let x0 = f32::from_le_bytes([
-                payload[x0_off],
-                payload[x0_off + 1],
-                payload[x0_off + 2],
-                payload[x0_off + 3],
-            ]);
-            let y0 = f32::from_le_bytes([
-                payload[y0_off],
-                payload[y0_off + 1],
-                payload[y0_off + 2],
-                payload[y0_off + 3],
-            ]);
+            let x0 = f32::from_le_bytes([payload[10], payload[11], payload[12], payload[13]]);
+            let y0 = f32::from_le_bytes([payload[14], payload[15], payload[16], payload[17]]);
             if !x0.is_finite() || !y0.is_finite() {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
                     "Stroke origin must be finite",
                 ));
             }
-            if kind == 2 || kind == 3 {
-                let exp_off = if wide { 20 } else { 18 };
-                let delta_exp = payload[exp_off] as i8;
-                if !(-24..=8).contains(&delta_exp) {
-                    return Err(ApiError::bad_request(
-                        "invalid_stroke",
-                        "Stroke delta exponent must be between -24 and 8",
-                    ));
-                }
+            let delta_exp = payload[18] as i8;
+            if !(DELTA_EXP_MIN..=DELTA_EXP_MAX).contains(&delta_exp) {
+                return Err(ApiError::bad_request(
+                    "invalid_stroke",
+                    "Stroke delta exponent must be between -24 and 24",
+                ));
             }
-            let count_off = if wide { 9 } else { 7 };
-            let point_count =
-                u16::from_le_bytes([payload[count_off], payload[count_off + 1]]) as usize;
+            let point_count = u16::from_le_bytes([payload[8], payload[9]]) as usize;
             if point_count == 0 {
                 return Err(ApiError::bad_request(
                     "invalid_stroke",
                     "Stroke must contain at least one point",
                 ));
             }
-            let expected = header_len
-                .checked_add(5usize.saturating_mul(point_count - 1))
+            let expected = STROKE_HEADER_LEN
+                .checked_add(POINT_BYTES.saturating_mul(point_count - 1))
                 .ok_or_else(|| ApiError::bad_request("invalid_stroke", "Invalid point count"))?;
             if payload.len() != expected {
                 return Err(ApiError::bad_request(
@@ -105,7 +70,7 @@ pub fn validate_payload(kind: u8, payload: &[u8]) -> Result<(), ApiError> {
         }
         _ => Err(ApiError::bad_request(
             "invalid_action_kind",
-            "Action kind must be a stroke (0, 2, 3) or erase (1)",
+            "Action kind must be a stroke (0) or erase (1)",
         )),
     }
 }
@@ -145,13 +110,13 @@ pub fn build_actions_stream(
 mod tests {
     use super::*;
 
-    fn stroke_payload(x: f32, y: f32, pen: u8, width: u16) -> Vec<u8> {
-        let mut p = vec![10, 20, 30, 255, pen];
+    fn stroke_payload(x: f32, y: f32, width: f32) -> Vec<u8> {
+        let mut p = vec![10, 20, 30, 255];
         p.extend_from_slice(&width.to_le_bytes());
         p.extend_from_slice(&1u16.to_le_bytes());
         p.extend_from_slice(&x.to_le_bytes());
         p.extend_from_slice(&y.to_le_bytes());
-        p.push(128);
+        p.push((-2i8) as u8);
         p
     }
 
@@ -162,45 +127,45 @@ mod tests {
             (f32::INFINITY, 0.0),
             (0.0, f32::NEG_INFINITY),
         ] {
-            let err = validate_payload(0, &stroke_payload(x, y, 0, 25)).unwrap_err();
+            let err = validate_payload(0, &stroke_payload(x, y, 2.5)).unwrap_err();
             assert_eq!(err.error, "invalid_stroke");
         }
         assert_eq!(
-            validate_payload(0, &stroke_payload(0.0, 0.0, 2, 25))
+            validate_payload(0, &stroke_payload(0.0, 0.0, 0.0))
                 .unwrap_err()
                 .error,
             "invalid_stroke"
         );
         assert_eq!(
-            validate_payload(0, &stroke_payload(0.0, 0.0, 0, 0))
+            validate_payload(0, &stroke_payload(0.0, 0.0, f32::NAN))
                 .unwrap_err()
                 .error,
+            "invalid_stroke"
+        );
+        let mut bad_exp = stroke_payload(1.5, -2.5, 2.5);
+        bad_exp[18] = 25;
+        assert_eq!(
+            validate_payload(0, &bad_exp).unwrap_err().error,
             "invalid_stroke"
         );
     }
 
     #[test]
-    fn validates_scaled_v2_stroke_payload() {
-        let mut p = stroke_payload(1.5, -2.5, 0, 25);
-        p.push((-10i8) as u8);
-        validate_payload(2, &p).unwrap();
-        p[18] = 9;
-        assert_eq!(validate_payload(2, &p).unwrap_err().error, "invalid_stroke");
-    }
-
-    #[test]
-    fn validates_wide_stroke_payloads() {
-        let mut p = vec![10, 20, 30, 255, 0];
-        p.extend_from_slice(&0.001f32.to_le_bytes());
-        p.extend_from_slice(&1u16.to_le_bytes());
-        p.extend_from_slice(&1.5f32.to_le_bytes());
-        p.extend_from_slice(&(-2.5f32).to_le_bytes());
-        p.push(128);
-        p.push((-24i8) as u8);
-        validate_payload(3, &p).unwrap();
-        p[5..9].copy_from_slice(&0.0f32.to_le_bytes());
-        assert_eq!(validate_payload(3, &p).unwrap_err().error, "invalid_stroke");
-        p[5..9].copy_from_slice(&f32::NAN.to_le_bytes());
-        assert_eq!(validate_payload(3, &p).unwrap_err().error, "invalid_stroke");
+    fn accepts_extreme_f32_widths_and_rejects_removed_kinds() {
+        for width in [1e-12f32, 1e-4, 1.0, 1e12] {
+            validate_payload(0, &stroke_payload(1.5, -2.5, width)).unwrap();
+        }
+        assert_eq!(
+            validate_payload(2, &stroke_payload(0.0, 0.0, 1.0))
+                .unwrap_err()
+                .error,
+            "invalid_action_kind"
+        );
+        assert_eq!(
+            validate_payload(3, &stroke_payload(0.0, 0.0, 1.0))
+                .unwrap_err()
+                .error,
+            "invalid_action_kind"
+        );
     }
 }

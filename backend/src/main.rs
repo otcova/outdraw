@@ -1,6 +1,6 @@
 use std::io::IsTerminal;
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use outdraw_backend::backup;
 use outdraw_backend::db;
@@ -31,7 +31,7 @@ impl RuntimeMode {
 
 fn print_usage() {
     eprintln!(
-        "Usage: outdraw-backend [--dev | --prod] [--port <port>] [--bind <ip>] [--db <path>] [--backup-dir <path>] [--cors-origins <list>] [--backup-pre-migration] [--init-root <username>]\n\
+        "Usage: outdraw-backend [--dev | --prod] [--port <port>] [--bind <ip>] [--db <path>] [--backup-dir <path>] [--cors-origins <list>] [--init-root <username>]\n\
          Modes: --dev or --prod override OUTDRAW_ENV (development|production); default is loopback-only.\n\
          Env: PORT, BIND_ADDR, DB_PATH, BACKUP_DIR, CORS_ORIGINS, PUBLIC_FRONTEND_URL, OUTDRAW_ENV"
     );
@@ -57,7 +57,6 @@ async fn main() {
     let mut backup_dir_arg: Option<String> = None;
     let mut cors_origins_arg: Option<String> = None;
     let mut init_root_username: Option<String> = None;
-    let mut backup_pre_migration = false;
     let mut cli_dev = false;
     let mut cli_prod = false;
 
@@ -117,9 +116,6 @@ async fn main() {
                     std::process::exit(2);
                 };
                 cors_origins_arg = Some(v.clone());
-            }
-            "--backup-pre-migration" => {
-                backup_pre_migration = true;
             }
             "--init-root" => {
                 i += 1;
@@ -193,33 +189,8 @@ async fn main() {
     let cors_origins = cors_origins_arg.or_else(|| std::env::var("CORS_ORIGINS").ok());
     let public_frontend_url = std::env::var("PUBLIC_FRONTEND_URL").ok();
 
-    if backup_pre_migration {
-        let backup_target = backup_dir
-            .as_deref()
-            .map(PathBuf::from)
-            .or_else(|| {
-                Path::new(&db_path)
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .map(PathBuf::from)
-            })
-            .unwrap_or_else(|| PathBuf::from("."));
-        match backup::create_pre_migration_backup(Path::new(&db_path), &backup_target) {
-            Ok(path) => {
-                info!(path = %path.display(), "pre-migration backup created");
-                return;
-            }
-            Err(error) => {
-                error!(%error, "pre-migration backup failed");
-                std::process::exit(1);
-            }
-        }
-    }
-
-    let backup_dir_path = backup_dir.as_deref().map(Path::new);
-
     if let Some(username) = init_root_username {
-        let conn = match db::open_with_backup(&db_path, backup_dir_path) {
+        let conn = match db::open(&db_path) {
             Ok(c) => c,
             Err(error) => {
                 error!(%error, path = %db_path, "failed to open database");
@@ -287,7 +258,7 @@ async fn main() {
         );
     }
 
-    let conn = match db::open_with_backup(&db_path, backup_dir_path) {
+    let conn = match db::open(&db_path) {
         Ok(c) => c,
         Err(error) => {
             error!(%error, path = %db_path, "failed to open database");

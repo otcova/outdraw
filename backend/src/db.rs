@@ -1,12 +1,8 @@
-use std::path::Path;
-
 use rusqlite::{Connection, OpenFlags};
 
-pub const LATEST_SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 1;
 
-/// Schema v1 is the clean pre-launch baseline. Future releases add entries to
-/// `MIGRATIONS` and bump `LATEST_SCHEMA_VERSION`.
-const SCHEMA_V1: &str = r#"
+const SCHEMA: &str = r#"
 CREATE TABLE players (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     username           TEXT NOT NULL UNIQUE CHECK (length(username) BETWEEN 1 AND 64),
@@ -55,7 +51,7 @@ CREATE TABLE actions (
     game_id   INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
     seq       INTEGER NOT NULL,
     player_id INTEGER NOT NULL REFERENCES players(id),
-    kind      INTEGER NOT NULL CHECK (kind IN (0, 1, 2)),
+    kind      INTEGER NOT NULL CHECK (kind IN (0, 1)),
     payload   BLOB NOT NULL,
     group_id  INTEGER,
     PRIMARY KEY (game_id, seq)
@@ -74,47 +70,15 @@ CREATE INDEX idx_games_host ON games(host_player_id);
 CREATE INDEX idx_actions_game_group ON actions(game_id, group_id);
 "#;
 
-/// Future migrations are appended here as `(target_version, sql)` entries.
-const MIGRATIONS: &[(i64, &str)] = &[(
-    2,
-    r#"
-CREATE TABLE actions_v2 (
-    game_id   INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
-    seq       INTEGER NOT NULL,
-    player_id INTEGER NOT NULL REFERENCES players(id),
-    kind      INTEGER NOT NULL CHECK (kind IN (0, 1, 2, 3)),
-    payload   BLOB NOT NULL,
-    group_id  INTEGER,
-    PRIMARY KEY (game_id, seq)
-) WITHOUT ROWID;
-INSERT INTO actions_v2 (game_id, seq, player_id, kind, payload, group_id)
-    SELECT game_id, seq, player_id, kind, payload, group_id FROM actions;
-DROP TABLE actions;
-ALTER TABLE actions_v2 RENAME TO actions;
-CREATE INDEX idx_actions_game_group ON actions(game_id, group_id);
-"#,
-)];
-
+/// Opens a database created with the current schema. Development databases
+/// from older incompatible schemas must be deleted and recreated.
 pub fn open(path: &str) -> Result<Connection, String> {
-    open_with_backup(path, None)
-}
-
-/// Opens the database, creating the clean v1 baseline if needed. If a future
-/// migration is required for an existing database, a pre-migration backup is
-/// created first.
-pub fn open_with_backup(path: &str, backup_dir: Option<&Path>) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("open database {path}: {e}"))?;
     configure(&conn)?;
 
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| format!("read schema version: {e}"))?;
-
-    if version > LATEST_SCHEMA_VERSION {
-        return Err(format!(
-            "database schema version {version} is newer than this server supports ({LATEST_SCHEMA_VERSION})"
-        ));
-    }
 
     if version == 0 {
         let table_count: i64 = conn
@@ -126,50 +90,24 @@ pub fn open_with_backup(path: &str, backup_dir: Option<&Path>) -> Result<Connect
             .map_err(|e| format!("inspect database schema: {e}"))?;
         if table_count > 0 {
             return Err(
-                "database has an unversioned legacy schema; delete it and start with the clean v1 schema"
+                "database has an incompatible schema; delete the development database and start fresh"
                     .to_string(),
             );
         }
         conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {SCHEMA_V1} PRAGMA user_version = 1; COMMIT;"
+            "BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
         ))
         .map_err(|e| format!("initialize schema: {e}"))?;
-        if LATEST_SCHEMA_VERSION > 1 {
-            apply_migrations(&conn, 1)?;
-        }
         return Ok(conn);
     }
 
-    if version < LATEST_SCHEMA_VERSION {
-        let db_path = Path::new(path);
-        let backup_target = backup_dir
-            .map(Path::to_path_buf)
-            .or_else(|| db_path.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| Path::new(".").to_path_buf());
-        crate::backup::create_pre_migration_backup(db_path, &backup_target)?;
-        apply_migrations(&conn, version)?;
+    if version != SCHEMA_VERSION {
+        return Err(format!(
+            "database schema version {version} is incompatible with this server ({SCHEMA_VERSION}); delete the development database and start fresh"
+        ));
     }
 
     Ok(conn)
-}
-
-fn apply_migrations(conn: &Connection, mut current: i64) -> Result<(), String> {
-    for (target, sql) in MIGRATIONS {
-        if *target <= current {
-            continue;
-        }
-        conn.execute_batch(&format!(
-            "BEGIN IMMEDIATE; {sql} PRAGMA user_version = {target}; COMMIT;"
-        ))
-        .map_err(|e| format!("migrate schema {current} -> {target}: {e}"))?;
-        current = *target;
-    }
-    if current != LATEST_SCHEMA_VERSION {
-        return Err(format!(
-            "no migration path from schema version {current} to {LATEST_SCHEMA_VERSION}"
-        ));
-    }
-    Ok(())
 }
 
 fn configure(conn: &Connection) -> Result<(), String> {

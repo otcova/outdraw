@@ -1,7 +1,7 @@
 import { computeStrokeBBox } from '../binary';
 import type { Stroke, StrokePoint, ToolState } from '../types';
 import { ZOOM_MAX, ZOOM_MIN, type CanvasEngine } from './engine';
-import { simplifyRDP, speedToWidthScale, updateSmoothedSpeed } from './simplify';
+import { simplifyRDP } from './simplify';
 
 export interface InputCallbacks {
   canDraw(): boolean;
@@ -81,9 +81,7 @@ export class InputController {
 
   private activeStroke: Stroke | null = null;
   private strokePointerId: number | null = null;
-  private strokeLastTime = 0;
   private strokeLastScreen = { x: 0, y: 0 };
-  private smoothedSpeed: number | null = null;
   private strokeStartNotified = false;
 
   private erasePointerId: number | null = null;
@@ -120,6 +118,7 @@ export class InputController {
 
   destroy(): void {
     this.cancelActiveStroke();
+    if (this.wheelLockTimer !== null) window.clearTimeout(this.wheelLockTimer);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
@@ -344,19 +343,15 @@ export class InputController {
     this.strokePointerId = e.pointerId;
     this.strokeStartNotified = false;
     const world = this.engine.screenToWorld(sx, sy);
-    const initialWidthScale = tool.penType === 1 ? 96 : 128;
     const stroke: Stroke = {
       color: [tool.color[0], tool.color[1], tool.color[2], tool.color[3]],
-      penType: tool.penType,
       baseWidth: tool.size,
-      points: [{ x: world.x, y: world.y, widthScale: initialWidthScale }],
+      points: [{ x: world.x, y: world.y }],
       bbox: [0, 0, 0, 0],
       pending: true,
     };
     stroke.bbox = computeStrokeBBox(stroke);
     this.activeStroke = stroke;
-    this.smoothedSpeed = null;
-    this.strokeLastTime = performance.now();
     this.strokeLastScreen = { x: sx, y: sy };
     this.engine.setPreview(stroke);
   }
@@ -364,24 +359,13 @@ export class InputController {
   private appendStrokePoint(sx: number, sy: number): void {
     const stroke = this.activeStroke;
     if (!stroke) return;
-    const now = performance.now();
-    const dt = Math.max(1, now - this.strokeLastTime);
     const dist = Math.hypot(
       sx - this.strokeLastScreen.x,
       sy - this.strokeLastScreen.y,
     );
     if (dist < 0.35) return;
-    const tool = this.callbacks.getTool();
-    let widthScale = 128;
-    if (stroke.penType === 1) {
-      const instantSpeed = dist / dt;
-      this.smoothedSpeed = updateSmoothedSpeed(this.smoothedSpeed, instantSpeed);
-      widthScale = speedToWidthScale(this.smoothedSpeed);
-    } else {
-      void tool;
-    }
     const world = this.engine.screenToWorld(sx, sy);
-    const point: StrokePoint = { x: world.x, y: world.y, widthScale };
+    const point: StrokePoint = { x: world.x, y: world.y };
     stroke.points.push(point);
     stroke.bbox = computeStrokeBBox(stroke);
     if (!this.strokeStartNotified) {
@@ -389,7 +373,6 @@ export class InputController {
       this.callbacks.onStrokeStart();
     }
     this.engine.setPreview(stroke);
-    this.strokeLastTime = now;
     this.strokeLastScreen = { x: sx, y: sy };
   }
 
@@ -590,24 +573,74 @@ export class InputController {
     this.handlePointerEnd(e, true);
   };
 
+  private wheelMode: 'pan' | 'zoom' | null = null;
+  private wheelLockTimer: number | null = null;
+
+  private isMouseWheel(e: WheelEvent): boolean {
+    // Horizontal scroll is almost always a trackpad
+    if (e.deltaX !== 0) return false;
+
+    // Firefox uses line/page mode for physical mice
+    if (e.deltaMode !== 0) return true;
+
+    // Chromium/Safari: physical mice fire exact multiples of 120
+    const wheelDeltaY = (e as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+    if (typeof wheelDeltaY === 'number' && wheelDeltaY !== 0) {
+      return Math.abs(wheelDeltaY) >= 120 && wheelDeltaY % 120 === 0;
+    }
+
+    // Fallback: large, exact integer vertical jump
+    return Math.abs(e.deltaY) >= 50 && Number.isInteger(e.deltaY);
+  }
+
   private onWheel = (e: WheelEvent) => {
+    const MOUSE_ZOOM_STEP = 0.2;
+    const TOUCHPAD_ZOOM_SENSITIVITY = 0.02;
+    const MAX_ZOOM_DELTA = MOUSE_ZOOM_STEP / TOUCHPAD_ZOOM_SENSITIVITY;
+    const LINE_HEIGHT_PX = 16;
+    const GESTURE_LOCK_MS = 150;
+
     e.preventDefault();
-    const rect = this.canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
-    const unit =
-      e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.height : 1;
+
     const cam = this.engine.camera;
-    // Trackpad pinch gestures arrive as ctrl+wheel; two-finger scroll pans
-    // like a document/PDF viewer.
-    if (e.ctrlKey || e.metaKey) {
-      const deltaY = e.deltaY * unit;
+    const unit =
+      e.deltaMode === 1 ? LINE_HEIGHT_PX :
+      e.deltaMode === 2 ? this.engine.height : 1;
+
+    // Explicit pinch or Ctrl/Cmd + wheel always zooms (bypasses gesture lock)
+    const isExplicitZoom = e.ctrlKey || e.metaKey;
+
+    // Detect mouse wheel (zooms) vs touchpad scroll (pans).
+    if (!isExplicitZoom) {
+      // Lock the mode on the first event of a gesture
+      if (this.wheelMode === null) {
+        this.wheelMode = this.isMouseWheel(e) ? 'zoom' : 'pan';
+      }
+      // Reset the lock timer so momentum stays in the same mode
+      if (this.wheelLockTimer !== null) {
+        window.clearTimeout(this.wheelLockTimer);
+      }
+      this.wheelLockTimer = window.setTimeout(() => {
+        this.wheelMode = null;
+      }, GESTURE_LOCK_MS);
+    }
+
+    // Zoom
+    if (isExplicitZoom || this.wheelMode === 'zoom') {
+      const deltaY = clamp(e.deltaY * unit, -MAX_ZOOM_DELTA, MAX_ZOOM_DELTA);
       const newZoom = clamp(
-        cam.zoom * Math.exp(-deltaY * 0.0015),
+        cam.zoom * Math.exp(-deltaY * TOUCHPAD_ZOOM_SENSITIVITY),
         ZOOM_MIN,
         ZOOM_MAX,
       );
+
+      if (newZoom === cam.zoom) return;
+
+      const rect = this.canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
       const world = this.engine.screenToWorld(sx, sy);
+
       this.engine.setCamera({
         x: world.x - (sx - this.engine.width / 2) / newZoom,
         y: world.y - (sy - this.engine.height / 2) / newZoom,
@@ -615,12 +648,12 @@ export class InputController {
       });
       return;
     }
-    const dx = e.deltaX * unit;
-    const dy = e.deltaY * unit;
+
+    // Pan
     this.engine.setCamera({
-      x: cam.x + dx / cam.zoom,
-      y: cam.y + dy / cam.zoom,
+      x: cam.x + (e.deltaX * unit) / cam.zoom,
+      y: cam.y + (e.deltaY * unit) / cam.zoom,
       zoom: cam.zoom,
     });
-  };
+  }
 }

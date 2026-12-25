@@ -97,124 +97,7 @@ function traceSmoothPath(
   }
 }
 
-function sampleSmoothStroke(pts: StrokePoint[]): StrokePoint[] {
-  if (pts.length < 2) return pts.map((p) => ({ ...p }));
-  const runs = buildSmoothRuns(pts);
-  const out: StrokePoint[] = [];
-  let started = false;
-  for (const [start, end] of runs) {
-    if (!started) {
-      out.push({ ...pts[start] });
-      started = true;
-    }
-    for (let i = start; i < end; i++) {
-      const p1 = pts[i];
-      const p2 = pts[i + 1];
-      const p0 = i - 1 >= start ? pts[i - 1] : p1;
-      const p3 = i + 2 <= end ? pts[i + 2] : p2;
-      const segmentLength = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-      const steps = Math.max(3, Math.min(12, Math.ceil(segmentLength / 4)));
-      for (let step = 1; step <= steps; step++) {
-        const t = step / steps;
-        const t2 = t * t;
-        const t3 = t2 * t;
-        const x =
-          0.5 *
-          (2 * p1.x +
-            (-p0.x + p2.x) * t +
-            (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 +
-            (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3);
-        const y =
-          0.5 *
-          (2 * p1.y +
-            (-p0.y + p2.y) * t +
-            (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 +
-            (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3);
-        const eased = t * t * (3 - 2 * t);
-        out.push({
-          x,
-          y,
-          widthScale:
-            p1.widthScale + (p2.widthScale - p1.widthScale) * eased,
-        });
-      }
-    }
-  }
-  return out;
-}
-
-interface CapsuleSegment {
-  ax: number;
-  ay: number;
-  bx: number;
-  by: number;
-  width: number;
-}
-
 const strokePathCache = new WeakMap<Stroke, Path2D>();
-const strokeCapsuleCache = new WeakMap<Stroke, CapsuleSegment[]>();
-
-function buildCapsuleSegments(stroke: Stroke): CapsuleSegment[] {
-  const sampled = sampleSmoothStroke(stroke.points);
-  const segments: CapsuleSegment[] = [];
-  if (sampled.length === 1) {
-    const s = sampled[0];
-    segments.push({
-      ax: s.x,
-      ay: s.y,
-      bx: s.x,
-      by: s.y,
-      width: Math.max(0.4, (stroke.baseWidth * s.widthScale) / 64),
-    });
-  }
-  for (let i = 1; i < sampled.length; i++) {
-    const a = sampled[i - 1];
-    const b = sampled[i];
-    if (Math.hypot(b.x - a.x, b.y - a.y) < 0.0001) continue;
-    const wa = (stroke.baseWidth * a.widthScale) / 128;
-    const wb = (stroke.baseWidth * b.widthScale) / 128;
-    segments.push({
-      ax: a.x,
-      ay: a.y,
-      bx: b.x,
-      by: b.y,
-      width: Math.max(0.25, (wa + wb) / 2),
-    });
-  }
-  return segments;
-}
-
-function drawVariableStroke(
-  ctx: CanvasRenderingContext2D,
-  stroke: Stroke,
-  useCache: boolean,
-): void {
-  let segments: CapsuleSegment[] | undefined;
-  if (useCache) {
-    segments = strokeCapsuleCache.get(stroke);
-    if (!segments) {
-      segments = buildCapsuleSegments(stroke);
-      strokeCapsuleCache.set(stroke, segments);
-    }
-  } else {
-    segments = buildCapsuleSegments(stroke);
-  }
-  if (segments.length === 0) return;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const seg of segments) {
-    ctx.lineWidth = seg.width;
-    ctx.beginPath();
-    if (seg.ax === seg.bx && seg.ay === seg.by) {
-      ctx.arc(seg.ax, seg.ay, seg.width / 2, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.moveTo(seg.ax, seg.ay);
-      ctx.lineTo(seg.bx, seg.by);
-      ctx.stroke();
-    }
-  }
-}
 
 export function drawStroke(
   ctx: CanvasRenderingContext2D,
@@ -228,32 +111,26 @@ export function drawStroke(
   ctx.lineJoin = 'round';
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
-
-  if (stroke.penType === 0) {
-    ctx.lineWidth = Math.max(0.25, stroke.baseWidth);
-    if (pts.length === 1) {
-      ctx.beginPath();
-      ctx.arc(pts[0].x, pts[0].y, Math.max(0.2, stroke.baseWidth / 2), 0, Math.PI * 2);
-      ctx.fill();
-      return;
-    }
-    let path: Path2D | undefined;
-    if (useCache) {
-      path = strokePathCache.get(stroke);
-      if (!path) {
-        path = new Path2D();
-        traceSmoothPath(path, pts);
-        strokePathCache.set(stroke, path);
-      }
-    } else {
-      path = new Path2D();
-      traceSmoothPath(path, pts);
-    }
-    ctx.stroke(path);
+  ctx.lineWidth = stroke.baseWidth;
+  if (pts.length === 1) {
+    ctx.beginPath();
+    ctx.arc(pts[0].x, pts[0].y, stroke.baseWidth / 2, 0, Math.PI * 2);
+    ctx.fill();
     return;
   }
-
-  drawVariableStroke(ctx, stroke, useCache);
+  let path: Path2D | undefined;
+  if (useCache) {
+    path = strokePathCache.get(stroke);
+    if (!path) {
+      path = new Path2D();
+      traceSmoothPath(path, pts);
+      strokePathCache.set(stroke, path);
+    }
+  } else {
+    path = new Path2D();
+    traceSmoothPath(path, pts);
+  }
+  ctx.stroke(path);
 }
 
 export class CanvasEngine {

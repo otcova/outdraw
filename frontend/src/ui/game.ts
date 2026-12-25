@@ -4,7 +4,7 @@ import {
   decodeActionsStream,
   decodeStroke,
   encodeErase,
-  encodeStrokeV2,
+  encodeStroke,
   isStrokeKind,
   type DecodedActionsStream,
 } from '../binary';
@@ -53,7 +53,7 @@ interface OutboxItem {
   id: string;
   mode: 'action' | 'batch';
   actions: Action[];
-  items: Array<{ kind: 0 | 1 | 2 | 3; payload: Uint8Array }>;
+  items: Array<{ kind: 0 | 1; payload: Uint8Array }>;
   onFailure?: () => void;
   attempts: number;
 }
@@ -124,9 +124,8 @@ export class GameView {
 
   private tool: ToolState = {
     mode: 'pen',
-    penType: 0,
     color: [35, 35, 40, 255],
-    size: 3,
+    size: 4,
   };
 
   private meta: GameMeta | null = null;
@@ -135,7 +134,7 @@ export class GameView {
   private localUndoRevision: number | null = null;
   private viewingFrameIndex = -1;
   private renderedCutoff = -1;
-  private redoStack: Action[] = [];
+  private redoStack: Action[][] = [];
   private cameraMode = false;
   private forceFinishMode = false;
   private realtime: RealtimeClient | null = null;
@@ -1418,7 +1417,7 @@ export class GameView {
   // ------------------------------------------------------------- local edits
 
   private commitAction(params: {
-    kind: 0 | 1 | 2 | 3;
+    kind: 0 | 1;
     payload: Uint8Array;
     stroke?: Stroke;
     targetSeq?: number;
@@ -1468,7 +1467,7 @@ export class GameView {
 
   private commitBatch(
     items: Array<{
-      kind: 0 | 1 | 2 | 3;
+      kind: 0 | 1;
       payload: Uint8Array;
       stroke?: Stroke;
       targetSeq?: number;
@@ -1676,7 +1675,7 @@ export class GameView {
             ? { ...targetAction.stroke, pending: false }
             : undefined,
         };
-        this.redoStack.push(restored);
+        this.redoStack.push([restored]);
       }
       if (res.frame_deleted) {
         this.removeLocalOpenFrame();
@@ -1701,11 +1700,10 @@ export class GameView {
     if (!ok || this.destroyed) return;
     const open = this.getOpenFrame();
     if (!open || open.author_id !== this.me.id) return;
-    const encoded = encodeStrokeV2(stroke, this.engine.camera.zoom);
     if (
       !this.commitAction({
-        kind: encoded.kind,
-        payload: encoded.payload,
+        kind: 0,
+        payload: encodeStroke(stroke, this.engine.camera.zoom),
         stroke,
         clearRedo: true,
       })
@@ -1725,12 +1723,13 @@ export class GameView {
     if (this.pendingWrites > 0) return;
     if (open.end_seq > this.prevFrameEnd(open)) return;
     try {
+      const zoom = this.engine.camera.zoom;
       const cam = {
         cam_x: this.engine.camera.x,
         cam_y: this.engine.camera.y,
-        cam_zoom: this.engine.camera.zoom,
-        cam_w: 0,
-        cam_h: 0,
+        cam_zoom: zoom,
+        cam_w: Math.max(1, this.engine.width / zoom),
+        cam_h: Math.max(1, this.engine.height / zoom),
       };
       const res = await this.api.finishFrame(this.gameId, cam);
       if (this.destroyed) return;
@@ -1772,7 +1771,7 @@ export class GameView {
     const radius =
       this.tool.mode === 'eraser'
         ? (10 + Math.max(0, this.tool.size) * 0.6) / zoom
-        : Math.max(0.05, this.tool.size) / 2;
+        : this.tool.size / 2;
     this.engine.setHoverCursor({
       x: world.x,
       y: world.y,
@@ -2155,16 +2154,15 @@ export class GameView {
     this.selectionBounds = null;
     this.engine.setSelectionBounds(null);
     const items: Array<{
-      kind: 0 | 1 | 2 | 3;
+      kind: 0 | 1;
       payload: Uint8Array;
       stroke?: Stroke;
       targetSeq?: number;
     }> = [];
     for (const stroke of transformed) {
-      const encoded = encodeStrokeV2(stroke, this.engine.camera.zoom);
       items.push({
-        kind: encoded.kind,
-        payload: encoded.payload,
+        kind: 0,
+        payload: encodeStroke(stroke, this.engine.camera.zoom),
         stroke,
       });
     }
@@ -2252,7 +2250,6 @@ export class GameView {
     this.pendingWrites++;
     try {
       this.actions.pop();
-      this.redoStack.push(popped);
       open.end_seq = this.actions.length - 1;
       open.updated_at = Math.floor(Date.now() / 1000);
       this.renderCurrent();
@@ -2261,14 +2258,12 @@ export class GameView {
       const res = await this.api.undo(this.gameId);
       if (this.destroyed) return;
       const deletedFrom = res.deleted_from_seq ?? popped.seq;
+      let redoUnit: Action[] = [popped];
       if (deletedFrom < popped.seq) {
-        const extra = this.actions.splice(deletedFrom);
-        // Put earlier actions below the already-pushed last action so redo
-        // restores them in ascending sequence order.
-        for (let i = extra.length - 1; i >= 0; i--) {
-          this.redoStack.push(extra[i]);
-        }
+        const earlier = this.actions.splice(deletedFrom);
+        redoUnit = [...earlier, popped];
       }
+      this.redoStack.push(redoUnit);
       this.revision = res.revision;
       this.localUndoRevision = res.revision;
       if (this.meta) this.meta.revision = res.revision;
@@ -2283,9 +2278,6 @@ export class GameView {
     } catch (err) {
       if (this.destroyed) return;
       this.actions.push(popped);
-      if (this.redoStack[this.redoStack.length - 1] === popped) {
-        this.redoStack.pop();
-      }
       const open2 = this.getOpenFrame();
       if (open2) open2.end_seq = popped.seq;
       this.saveError = true;
@@ -2326,9 +2318,9 @@ export class GameView {
     if (!this.canRedoNow() || this.blockingOp) return;
     this.clearSelection(false);
     const peek = this.redoStack[this.redoStack.length - 1];
-    if (!peek) return;
+    if (!peek || peek.length === 0) return;
     this.blockingOp = true;
-    let popped: Action | null = null;
+    let unit: Action[] | null = null;
     try {
       let open = this.getOpenFrame();
       if (!open) {
@@ -2337,32 +2329,49 @@ export class GameView {
         open = this.getOpenFrame();
       }
       if (!open || open.author_id !== this.me.id) return;
-      popped = this.redoStack.pop() ?? null;
-      if (!popped) return;
-      let stroke: Stroke | undefined;
-      if (isStrokeKind(popped.kind)) {
-        stroke = popped.stroke
-          ? { ...popped.stroke }
-          : decodeStroke(popped.payload, popped.kind);
-      }
-      const actionRef = popped;
-      const committed = this.commitAction({
-        kind: popped.kind,
-        payload: popped.payload,
-        stroke,
-        targetSeq: popped.targetSeq,
-        clearRedo: false,
-        onFailure: () => {
-          this.redoStack.push(actionRef);
-          this.updateUI();
-        },
+      unit = this.redoStack.pop() ?? null;
+      if (!unit || unit.length === 0) return;
+      const items = unit.map((action) => {
+        let stroke: Stroke | undefined;
+        if (isStrokeKind(action.kind)) {
+          stroke = action.stroke
+            ? { ...action.stroke }
+            : decodeStroke(action.payload);
+        }
+        return {
+          kind: action.kind,
+          payload: action.payload,
+          stroke,
+          targetSeq: action.targetSeq,
+        };
       });
-      if (!committed) {
-        this.redoStack.push(popped);
-        popped = null;
+      const unitRef = unit;
+      const onFailure = () => {
+        this.redoStack.push(unitRef);
+        this.updateUI();
+      };
+      if (items.length === 1) {
+        const committed = this.commitAction({
+          ...items[0],
+          clearRedo: false,
+          onFailure,
+        });
+        if (!committed) {
+          this.redoStack.push(unit);
+          unit = null;
+        }
+      } else {
+        const committed = this.commitBatch(items, {
+          clearRedo: false,
+          onFailure,
+        });
+        if (!committed) {
+          this.redoStack.push(unit);
+          unit = null;
+        }
       }
     } catch {
-      if (popped) this.redoStack.push(popped);
+      if (unit) this.redoStack.push(unit);
       this.saveError = true;
       this.updateWarning();
     } finally {

@@ -680,7 +680,7 @@ pub async fn post_action(
             )
             .optional()?;
         match target_kind {
-            Some(0 | 2 | 3) => {}
+            Some(0) => {}
             Some(_) => {
                 return Err(ApiError::bad_request(
                     "invalid_erase",
@@ -812,7 +812,7 @@ pub async fn post_actions_batch(
                 )
                 .optional()?;
             match target_kind {
-                Some(0 | 2 | 3) => {}
+                Some(0) => {}
                 Some(_) => {
                     return Err(ApiError::bad_request(
                         "invalid_erase",
@@ -911,26 +911,31 @@ pub async fn undo(
     })))
 }
 
-pub async fn finish_frame(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(game_id): Path<i64>,
-    Json(req): Json<FinishFrameReq>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+fn validate_camera(req: &FinishFrameReq) -> Result<(), ApiError> {
     if !req.cam_x.is_finite()
         || !req.cam_y.is_finite()
         || !req.cam_zoom.is_finite()
         || req.cam_zoom <= 0.0
         || !req.cam_w.is_finite()
         || !req.cam_h.is_finite()
-        || req.cam_w < 0.0
-        || req.cam_h < 0.0
+        || req.cam_w <= 0.0
+        || req.cam_h <= 0.0
     {
         return Err(ApiError::bad_request(
             "invalid_camera",
-            "Camera values must be finite and zoom must be positive",
+            "Camera values must be finite, zoom and crop dimensions positive",
         ));
     }
+    Ok(())
+}
+
+pub async fn finish_frame(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(game_id): Path<i64>,
+    Json(req): Json<FinishFrameReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    validate_camera(&req)?;
     let mut conn = state.lock()?;
     let player = authenticate(&conn, &headers)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1065,8 +1070,9 @@ pub async fn force_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(game_id): Path<i64>,
-    body: Option<Json<FinishFrameReq>>,
+    Json(req): Json<FinishFrameReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    validate_camera(&req)?;
     let mut conn = state.lock()?;
     let player = authenticate(&conn, &headers)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1076,23 +1082,6 @@ pub async fn force_finish(
     }
     let open = get_open_frame(&tx, game_id)?
         .ok_or_else(|| ApiError::conflict("no_open_frame", "No frame is currently open"))?;
-    let cam = body.map(|Json(req)| req);
-    if let Some(req) = &cam {
-        if !req.cam_x.is_finite()
-            || !req.cam_y.is_finite()
-            || !req.cam_zoom.is_finite()
-            || req.cam_zoom <= 0.0
-            || !req.cam_w.is_finite()
-            || !req.cam_h.is_finite()
-            || req.cam_w < 0.0
-            || req.cam_h < 0.0
-        {
-            return Err(ApiError::bad_request(
-                "invalid_camera",
-                "Camera values are invalid",
-            ));
-        }
-    }
     let new_rev = game.revision + 1;
     let prev_end = previous_frame_end(&tx, game_id, open.frame_index)?;
     if open.end_seq == prev_end {
@@ -1114,26 +1103,19 @@ pub async fn force_finish(
             "revision": new_rev
         })));
     }
-    if let Some(req) = cam {
-        tx.execute(
-            "UPDATE frames SET is_open = 0, cam_x = ?1, cam_y = ?2, cam_zoom = ?3, cam_w = ?4, cam_h = ?5, updated_at = ?6 WHERE game_id = ?7 AND frame_index = ?8",
-            rusqlite::params![
-                req.cam_x,
-                req.cam_y,
-                req.cam_zoom,
-                req.cam_w,
-                req.cam_h,
-                now_ts(),
-                game_id,
-                open.frame_index
-            ],
-        )?;
-    } else {
-        tx.execute(
-            "UPDATE frames SET is_open = 0, updated_at = ?1 WHERE game_id = ?2 AND frame_index = ?3",
-            rusqlite::params![now_ts(), game_id, open.frame_index],
-        )?;
-    }
+    tx.execute(
+        "UPDATE frames SET is_open = 0, cam_x = ?1, cam_y = ?2, cam_zoom = ?3, cam_w = ?4, cam_h = ?5, updated_at = ?6 WHERE game_id = ?7 AND frame_index = ?8",
+        rusqlite::params![
+            req.cam_x,
+            req.cam_y,
+            req.cam_zoom,
+            req.cam_w,
+            req.cam_h,
+            now_ts(),
+            game_id,
+            open.frame_index
+        ],
+    )?;
     tx.execute(
         "UPDATE games SET revision = ?1 WHERE id = ?2",
         rusqlite::params![new_rev, game_id],

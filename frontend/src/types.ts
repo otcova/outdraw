@@ -1,3 +1,6 @@
+export const STROKE_SIZE_MIN = 1e-12;
+export const STROKE_SIZE_MAX = 1e12;
+
 export interface Camera {
   x: number;
   y: number;
@@ -9,13 +12,10 @@ export type RGBA = [number, number, number, number];
 export interface StrokePoint {
   x: number;
   y: number;
-  /** 0..255 width multiplier; 128 == 1.0x */
-  widthScale: number;
 }
 
 export interface Stroke {
   color: RGBA;
-  penType: 0 | 1;
   baseWidth: number;
   points: StrokePoint[];
   bbox: [number, number, number, number];
@@ -25,7 +25,7 @@ export interface Stroke {
 
 export interface Action {
   seq: number;
-  kind: 0 | 1 | 2 | 3;
+  kind: 0 | 1;
   payload: Uint8Array;
   stroke?: Stroke;
   targetSeq?: number;
@@ -112,17 +112,6 @@ export interface GameListItem {
 
 export interface ToolState {
   mode: 'select' | 'pen' | 'eraser' | 'picker';
-  penType: 0 | 1;
   color: RGBA;
   size: number;
-}
-
-export function actionToKindAndPayload(
-  kind: 0 | 1 | 2 | 3,
-  payload: Uint8Array,
-): Uint8Array {
-  const out = new Uint8Array(1 + payload.length);
-  out[0] = kind;
-  out.set(payload, 1);
-  return out;
 }
