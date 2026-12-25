@@ -1808,6 +1808,11 @@ select {
   font-weight: 600;
   font-size: 14px;
 }
+.member-remove-spacer {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+}
 .member-row {
   border-bottom: 1px solid #f0ede6;
 }
@@ -1834,16 +1839,6 @@ select {
   flex-wrap: wrap;
   font-size: 13px;
   color: #78350f;
-}
-.invite-link-box {
-  margin-top: 10px;
-  padding: 10px;
-  border-radius: 9px;
-  background: #f0f7ff;
-  border: 1px solid #bfdbfe;
-}
-.invite-link-box .row {
-  margin-top: 6px;
 }
 .drawing-status {
   width: 100%;

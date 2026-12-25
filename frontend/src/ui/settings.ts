@@ -1,6 +1,6 @@
 import { ApiClient, ApiError, apiErrorMessage } from '../api';
 import type { GameMeta, Me } from '../types';
-import { makeIconButton, makeLabeledButton, setIcon } from './icons';
+import { makeIconButton, makeLabeledButton } from './icons';
 import {
   buildShortcutEditor,
   type ShortcutEditorResult,
@@ -36,7 +36,6 @@ export class SettingsModal {
   private openFlag = false;
   private notice: Notice | null = null;
   private pendingCreate: { username: string; role: 'painter' | 'spectator' } | null = null;
-  private createdInviteLink: string | null = null;
   private createdLinks = new Map<number, string>();
   private shortcutEditor: ShortcutEditorResult | null = null;
   private titleInput: HTMLInputElement | null = null;
@@ -98,7 +97,6 @@ export class SettingsModal {
     this.openFlag = true;
     this.notice = null;
     this.pendingCreate = null;
-    this.createdInviteLink = null;
     this.previousFocus = document.activeElement;
     this.overlay.style.display = '';
     this.render();
@@ -261,7 +259,25 @@ export class SettingsModal {
       row.appendChild(info);
 
       if (canHost) {
-        const controls = el('div', 'row');
+        const controls = el('div', 'row member-controls');
+
+        const createdUrl = this.createdLinks.get(member.id);
+        if (createdUrl) {
+          const copyLinkBtn = makeLabeledButton(
+            'copy',
+            'Copy sign-in link',
+            `Copy sign-in link for ${member.username}`,
+            16,
+            'tool-btn labeled primary',
+          );
+          copyLinkBtn.addEventListener('click', async () => {
+            const ok = await copyText(createdUrl);
+            if (ok) this.flashLabeledCopyButton(copyLinkBtn, 'Copy sign-in link');
+            else this.showCopyError();
+          });
+          controls.appendChild(copyLinkBtn);
+        }
+
         const roleSelect = el('select', 'select-input role-select');
         roleSelect.innerHTML =
           '<option value="painter">Painter</option><option value="spectator">Spectator</option>';
@@ -279,22 +295,6 @@ export class SettingsModal {
         }
         controls.appendChild(roleSelect);
 
-        const createdUrl = this.createdLinks.get(member.id);
-        if (createdUrl) {
-          const copyLinkBtn = makeIconButton(
-            'copy',
-            `Copy sign-in link for ${member.username}`,
-            16,
-            'tool-btn icon-only small',
-          );
-          copyLinkBtn.addEventListener('click', async () => {
-            const ok = await copyText(createdUrl);
-            if (ok) this.flashCopyButton(copyLinkBtn, `Copy sign-in link for ${member.username}`);
-            else this.showCopyError();
-          });
-          controls.appendChild(copyLinkBtn);
-        }
-
         if (!member.is_host) {
           const removeBtn = makeIconButton(
             'trash',
@@ -309,6 +309,10 @@ export class SettingsModal {
             });
           }
           controls.appendChild(removeBtn);
+        } else {
+          const removeSpacer = el('span', 'member-remove-spacer');
+          removeSpacer.setAttribute('aria-hidden', 'true');
+          controls.appendChild(removeSpacer);
         }
         row.appendChild(controls);
       } else {
@@ -349,27 +353,6 @@ export class SettingsModal {
         confirmBox.appendChild(createBtn);
         confirmBox.appendChild(cancelBtn);
         memberList.appendChild(confirmBox);
-      }
-
-      if (this.createdInviteLink) {
-        const linkUrl = this.createdInviteLink;
-        const linkBox = el('div', 'invite-link-box');
-        linkBox.appendChild(el('div', 'muted-text', 'New player sign-in link'));
-        const copyBtn = makeLabeledButton(
-          'copy',
-          'Copy sign-in link',
-          'Copy sign-in link',
-          16,
-          'tool-btn labeled primary',
-        );
-        copyBtn.type = 'button';
-        copyBtn.addEventListener('click', async () => {
-          const ok = await copyText(linkUrl);
-          if (ok) this.flashLabeledCopyButton(copyBtn, 'Copy sign-in link');
-          else this.showCopyError();
-        });
-        linkBox.appendChild(copyBtn);
-        memberList.appendChild(linkBox);
       }
 
       const inviteForm = el('form', 'row invite-form member-invite-row');
@@ -482,17 +465,6 @@ export class SettingsModal {
     }
     shortcutsSec.appendChild(this.shortcutEditor.element);
     this.body.appendChild(shortcutsSec);
-  }
-
-  private flashCopyButton(btn: HTMLButtonElement, title: string): void {
-    setIcon(btn, 'check', 16);
-    btn.title = 'Copied';
-    window.setTimeout(() => {
-      if (btn.isConnected) {
-        setIcon(btn, 'copy', 16);
-        btn.title = title;
-      }
-    }, 1500);
   }
 
   private flashLabeledCopyButton(
@@ -705,9 +677,7 @@ export class SettingsModal {
       this.pendingCreate = null;
       this.notice = null;
       if (res.created && res.secret_token) {
-        const link = playerUrl(res.secret_token);
-        this.createdInviteLink = link;
-        this.createdLinks.set(res.player_id, link);
+        this.createdLinks.set(res.player_id, playerUrl(res.secret_token));
       }
       void roleChange;
       await this.refresh();
@@ -718,7 +688,6 @@ export class SettingsModal {
         err.code === 'user_not_found'
       ) {
         this.pendingCreate = { username, role };
-        this.createdInviteLink = null;
         this.notice = null;
         this.render();
       } else {
