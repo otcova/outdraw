@@ -164,7 +164,11 @@ export class GameView {
   private loadingShell: HTMLDivElement | null = null;
   private loadingLabelTimer: number | null = null;
   private loadingLabel: HTMLDivElement | null = null;
-  private pendingPickScreen: { x: number; y: number } | null = null;
+  private pendingPickScreen: {
+    x: number;
+    y: number;
+    pointerType: string;
+  } | null = null;
   private pickRafId = 0;
 
   private saveError = false;
@@ -349,7 +353,8 @@ export class GameView {
         void this.abandonEmptyFrame();
       },
       onEraseAt: (wx, wy, radius) => this.handleEraseAt(wx, wy, radius),
-      onPickColor: (sx, sy) => this.handlePickColor(sx, sy),
+      onPickColor: (sx, sy, pointerType) =>
+        this.handlePickColor(sx, sy, pointerType),
       onSelectStart: (sx, sy, shift, pointerType) =>
         this.handleSelectStart(sx, sy, shift, pointerType),
       onSelectMove: (sx, sy) => this.handleSelectMove(sx, sy),
@@ -1791,9 +1796,13 @@ export class GameView {
     this.engine.setPickerCursor(null);
   }
 
-  private handlePickColor(screenX: number, screenY: number): void {
+  private handlePickColor(
+    screenX: number,
+    screenY: number,
+    pointerType: string,
+  ): void {
     if (!this.meta || this.cameraMode || !this.canPaint()) return;
-    this.pendingPickScreen = { x: screenX, y: screenY };
+    this.pendingPickScreen = { x: screenX, y: screenY, pointerType };
     this.engine.setHoverCursor(null);
     this.engine.setPickerCursor({ x: screenX, y: screenY });
     if (this.pickRafId) return;
@@ -1802,11 +1811,15 @@ export class GameView {
       const point = this.pendingPickScreen;
       this.pendingPickScreen = null;
       if (!point || this.destroyed) return;
-      this.applyPickedColor(point.x, point.y);
+      this.applyPickedColor(point.x, point.y, point.pointerType);
     });
   }
 
-  private applyPickedColor(screenX: number, screenY: number): void {
+  private applyPickedColor(
+    screenX: number,
+    screenY: number,
+    pointerType: string,
+  ): void {
     if (!this.meta || this.cameraMode || !this.canPaint()) return;
     const world = this.engine.screenToWorld(screenX, screenY);
     const hit = findTopHit(
@@ -1829,6 +1842,9 @@ export class GameView {
     this.toolbar.rememberColor(picked);
     this.updateCursorClasses();
     this.engine.setHoverCursor(null);
+    if (pointerType !== 'touch') {
+      this.engine.setPickerCursor({ x: screenX, y: screenY });
+    }
   }
 
   // -------------------------------------------------------------- selection

@@ -10,7 +10,7 @@ export interface InputCallbacks {
   onStrokeDone(stroke: Stroke): void;
   onCancelStroke?(): void;
   onEraseAt(worldX: number, worldY: number, radiusWorld: number): void;
-  onPickColor?(screenX: number, screenY: number): void;
+  onPickColor?(screenX: number, screenY: number, pointerType: string): void;
   onSelectStart?(screenX: number, screenY: number, shiftKey: boolean, pointerType: string): void;
   onSelectMove?(screenX: number, screenY: number): void;
   onSelectEnd?(): void;
@@ -236,7 +236,7 @@ export class InputController {
         this.mode = 'pick';
         this.pickPointerId = e.pointerId;
         this.pickLastScreen = { x: pt.x, y: pt.y };
-        this.callbacks.onPickColor?.(pt.x, pt.y);
+        this.callbacks.onPickColor?.(pt.x, pt.y, e.pointerType);
         return;
       }
       const wantsPan =
@@ -327,7 +327,7 @@ export class InputController {
       this.mode = 'pick';
       this.pickPointerId = e.pointerId;
       this.pickLastScreen = { x: sx, y: sy };
-      this.callbacks.onPickColor?.(sx, sy);
+      this.callbacks.onPickColor?.(sx, sy, e.pointerType);
       return;
     }
     if (tool.mode === 'eraser') {
@@ -435,7 +435,7 @@ export class InputController {
       );
       if (moved >= 1.5) {
         this.pickLastScreen = { x: pt.x, y: pt.y };
-        this.callbacks.onPickColor?.(pt.x, pt.y);
+        this.callbacks.onPickColor?.(pt.x, pt.y, e.pointerType);
       }
       return;
     }
