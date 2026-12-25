@@ -2656,12 +2656,14 @@ export class GameView {
       const cut = Math.round(
         anim.fromCutoff + (anim.toCutoff - anim.fromCutoff) * p,
       );
-      const zoom =
-        anim.fromCam.zoom *
-        Math.pow(anim.toCam.zoom / anim.fromCam.zoom, e);
-      // Move the target frame toward screen center at a steady screen-space
-      // rate while zooming, so translation does not lag behind zoom changes.
-      const pan = (1 - e) * (anim.fromCam.zoom / zoom);
+      const zoomRatio = anim.toCam.zoom / anim.fromCam.zoom;
+      const zoom = anim.fromCam.zoom * Math.pow(zoomRatio, e);
+      // When zooming in, move the target toward screen center at a steady
+      // screen-space rate so translation keeps up with zoom. When zooming out,
+      // interpolating the camera center directly avoids overshooting away from
+      // the target.
+      const pan =
+        zoomRatio >= 1 ? (1 - e) * (anim.fromCam.zoom / zoom) : 1 - e;
       const cam: Camera = {
         x: anim.toCam.x - (anim.toCam.x - anim.fromCam.x) * pan,
         y: anim.toCam.y - (anim.toCam.y - anim.fromCam.y) * pan,
